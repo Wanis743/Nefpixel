@@ -218,15 +218,22 @@ runtime.
 * **Payments:** no payment gateway is integrated. COD, CIB, Edahabia and bank transfer are
   switches in **Settings → Payment methods**. Online methods create an *unpaid* order and the
   team confirms payment manually from the order drawer (Unpaid → Paid → Refunded).
-* **Product images & uploads:** every product has its own transparent-background photo at
-  `/p/<product-id>.webp` (640 px WebP with alpha; `public/p/`, 1,078 files). In the admin catalog
-  (products, gallery, categories, brand logos, hero banners and store logo) you can drop any PNG,
-  JPG, WebP or AVIF file: the browser trims plain white/transparent borders for product shots,
-  resizes, encodes it to WebP (see the before/after size readout) and uploads it to the public
-  `media` bucket under `products/`, `categories/`, `brands/`, `hero/` or `store/`. Pasted HTTPS
-  URLs still work. The seed images can be regenerated with `npm run images` (Bing Images
-  transparent filter + cut-out, report in `scripts/data/image-report.json`). Storefront image and
-  link URLs are validated to `http(s)` or local paths.
+* **Images are WebP everywhere.** Every picture shipped with the site is WebP: the 1,078
+  transparent-background product photos at `/p/<product-id>.webp` (up to 900 px, WebP quality 86
+  with alpha, small sources never upscaled; `public/p/`), the 18 category tiles (`/0.webp`–`/17.webp`),
+  the hero banner (`/banner.webp`) and the favicons (`/favicon.webp`, `/favicon-180.webp`, with the
+  vector `favicon.svg` kept for browsers that prefer it). Product photos are encoded with
+  `npm run images` (Bing Images transparent filter + cut-out, report in
+  `scripts/data/image-report.json`); `npm run images -- --requality` re-downloads every recorded
+  source and re-encodes it with the high-fidelity profile (`--size=900 --quality=86
+  --alpha-quality=90`, add `--dry-run` to preview) while keeping the existing file when a source
+  is unreachable. In the admin catalog (products, gallery, categories, brand logos, hero banners
+  and store logo) you can drop any PNG, JPG, WebP or AVIF file: the browser trims plain
+  white/transparent borders for product shots, resizes (product 1000 px, banner 1920 px, logo
+  640 px), encodes it to WebP at near-lossless quality (0.94 / 0.92 / 0.95, see the before/after
+  size readout) and uploads it to the public `media` bucket under `products/`, `categories/`,
+  `brands/`, `hero/` or `store/`. Pasted HTTPS URLs still work. Storefront image and link URLs
+  are validated to `http(s)` or local paths.
 * **Auth email confirmation:** `setup:admin` creates users with `email_confirm: true`, so the
   owner can sign in immediately.
 

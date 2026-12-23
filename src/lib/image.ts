@@ -122,8 +122,10 @@ export async function fileToWebp(
     throw new Error("Image is larger than 20 MB. Choose a smaller file.");
   }
   const shape = options.shape ?? "product";
-  const maxSize = options.maxSize ?? (shape === "product" ? 800 : shape === "wide" ? 1600 : 512);
-  const quality = options.quality ?? (shape === "product" ? 0.86 : shape === "wide" ? 0.84 : 0.9);
+  // High-fidelity defaults: the canvas is large enough for retina screens and the
+  // WebP quality is near-lossless, so re-encoding a PNG/JPG never shows artifacts.
+  const maxSize = options.maxSize ?? (shape === "product" ? 1000 : shape === "wide" ? 1920 : 640);
+  const quality = options.quality ?? (shape === "product" ? 0.94 : shape === "wide" ? 0.92 : 0.95);
 
   const source = await decode(file);
   try {

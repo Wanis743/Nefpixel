@@ -9,9 +9,9 @@ import { t } from "./i18n";
 type Folder = "products" | "categories" | "brands" | "hero" | "store";
 
 const SHAPE_COPY: Record<ImageShape, string> = {
-  product: "Transparent square · trimmed · 800 px",
-  wide: "Banner · keeps aspect ratio · 1600 px",
-  logo: "Logo · keeps aspect ratio · 512 px",
+  product: "Transparent square · trimmed · 1000 px",
+  wide: "Banner · keeps aspect ratio · 1920 px",
+  logo: "Logo · keeps aspect ratio · 640 px",
 };
 
 interface ImageUploadProps {

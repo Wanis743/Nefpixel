@@ -9,6 +9,8 @@
 //   node scripts/fetch-product-images.mjs --force         # re-fetch everything
 //   node scripts/fetch-product-images.mjs --ids=16,17,18  # specific ids
 //   node scripts/fetch-product-images.mjs --limit=20
+//   node scripts/fetch-product-images.mjs --requality     # re-encode every product from its recorded source at high quality
+//                                                         # (--size=1000 --quality=90 --alpha-quality=95 --effort=5, add --dry-run to preview)
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -29,10 +31,25 @@ const opt = (name) => {
 };
 
 const force = flag("force");
+const requality = flag("requality");
+const dryRun = flag("dry-run");
 const onlyIds = opt("ids") ? new Set(opt("ids").split(",").map((v) => Number(v.trim()))) : null;
 const limit = opt("limit") ? Number(opt("limit")) : null;
 const workers = Math.max(1, Number(opt("workers") || 3));
 const customQuery = opt("query");
+
+// Output encoding. The default is the lean catalog size; --requality switches to
+// the high-fidelity profile (larger canvas, near-lossless WebP) used to
+// re-encode existing products from their original source images.
+const OUTPUT = {
+  size: Number(opt("size") || (requality ? 1000 : 640)),
+  quality: Number(opt("quality") || (requality ? 90 : 82)),
+  alphaQuality: Number(opt("alpha-quality") || (requality ? 95 : 90)),
+  effort: Number(opt("effort") || (requality ? 5 : 4)),
+  // Never upscale a small source: the canvas is capped at the source resolution
+  // so the file only grows when there is real extra detail to keep.
+  noUpscale: requality ? !flag("allow-upscale") : false,
+};
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -99,7 +116,7 @@ async function searchBing(query, transparent) {
   return urls.slice(0, 12);
 }
 
-async function download(url) {
+async function download(url, timeout = 15000) {
   const res = await fetchWithTimeout(
     url,
     {
@@ -109,7 +126,7 @@ async function download(url) {
         Referer: new URL(url).origin + "/",
       },
     },
-    15000,
+    timeout,
   );
   if (!res.ok) return null;
   const type = res.headers.get("content-type") || "";
@@ -339,18 +356,21 @@ async function processCandidate(buf) {
   const cw = Math.min(w - cx, bw + pad * 2);
   const ch = Math.min(h - cy, bh + pad * 2);
 
+  const canvasSide = OUTPUT.noUpscale
+    ? Math.min(OUTPUT.size, Math.max(cw, ch))
+    : OUTPUT.size;
   const out = await sharp(data, { raw: { width: w, height: h, channels: 4 } })
     .extract({ left: cx, top: cy, width: cw, height: ch })
     .resize({
-      width: 640,
-      height: 640,
+      width: canvasSide,
+      height: canvasSide,
       fit: "contain",
       background: { r: 0, g: 0, b: 0, alpha: 0 },
       withoutEnlargement: false,
       kernel: "lanczos3",
     })
-    .sharpen({ sigma: 0.6 })
-    .webp({ quality: 82, alphaQuality: 90, effort: 4 })
+    .sharpen({ sigma: 0.5 })
+    .webp({ quality: OUTPUT.quality, alphaQuality: OUTPUT.alphaQuality, effort: OUTPUT.effort })
     .toBuffer();
 
   return {
@@ -358,6 +378,8 @@ async function processCandidate(buf) {
     method,
     width: bw,
     height: bh,
+    sourceWidth: meta.width,
+    sourceHeight: meta.height,
     sourceArea: meta.width * meta.height,
     alphaFrac,
   };
@@ -465,13 +487,18 @@ async function main() {
 
   let queue = catalog.filter((p) => {
     if (onlyIds && !onlyIds.has(p.id)) return false;
+    if (requality) return Boolean(report[p.id]?.url);
     const outFile = path.join(outDir, `${p.id}.webp`);
     if (!force && fs.existsSync(outFile) && report[p.id]?.status === "ok") return false;
     return true;
   });
   if (limit) queue = queue.slice(0, limit);
 
-  console.log(`[images] ${queue.length} product(s) to fetch (${catalog.length} in catalog)`);
+  console.log(
+    requality
+      ? `[images] ${queue.length} product(s) to re-encode from source (${OUTPUT.size}px, WebP q${OUTPUT.quality}/a${OUTPUT.alphaQuality}, effort ${OUTPUT.effort})${dryRun ? " — DRY RUN" : ""}`
+      : `[images] ${queue.length} product(s) to fetch (${catalog.length} in catalog)`,
+  );
 
   // Track already-used URLs/hashes so two products never share a photo, plus
   // previously rejected assets (watermarks, banners, wrong products).
@@ -492,14 +519,35 @@ async function main() {
     usedUrls.clear();
     usedHashes.clear();
   }
+  // In re-encode mode every hash changes, so only compare the new outputs with
+  // each other (the old hashes stay in the report until their product is redone).
+  const newHashes = new Set();
+  const oldHashById = new Map(Object.entries(report).map(([id, e]) => [id, e.hash]));
 
   let ok = 0;
   let failed = 0;
+  let kept = 0;
   let completed = 0;
+  let bytesBefore = 0;
+  let bytesAfter = 0;
   const started = Date.now();
   let cursor = 0;
 
   const saveReport = () => fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + "\n");
+
+  /** Re-download the recorded source image and re-encode it with the current profile. */
+  const upgradeFromSource = async (product) => {
+    const prev = report[product.id];
+    if (!prev?.url) return null;
+    const buf = await download(prev.url, 25000);
+    if (!buf) return null;
+    const processed = await processCandidate(buf);
+    if (!processed) return null;
+    const hash = crypto.createHash("sha1").update(processed.buffer).digest("hex");
+    if (newHashes.has(hash)) return null;
+    newHashes.add(hash);
+    return { ...processed, url: prev.url, hash, prev };
+  };
 
   const worker = async () => {
     while (true) {
@@ -509,11 +557,49 @@ async function main() {
       const t0 = Date.now();
       let result = null;
       try {
-        result = await findImageForProduct(product, usedUrls, usedHashes);
+        result = requality
+          ? await upgradeFromSource(product)
+          : await findImageForProduct(product, usedUrls, usedHashes);
       } catch (e) {
         console.log(`[images] ${product.id} ${product.brand} ${product.name} error: ${e.message}`);
       }
-      if (result) {
+      if (result && requality) {
+        const prev = result.prev || report[product.id] || {};
+        bytesBefore += prev.bytes || 0;
+        bytesAfter += result.buffer.length;
+        if (dryRun) {
+          ok++;
+          completed++;
+          console.log(
+            `[images] ${completed}/${queue.length} dry ${product.id} ${product.brand} ${product.name} (${result.method}, src ${result.sourceWidth}x${result.sourceHeight}, ${Math.round((prev.bytes || 0) / 1024)}KB -> ${Math.round(result.buffer.length / 1024)}KB, ${Date.now() - t0}ms)`,
+          );
+          continue;
+        }
+        const outFile = path.join(outDir, `${product.id}.webp`);
+        fs.writeFileSync(outFile, result.buffer);
+        report[product.id] = {
+          ...prev,
+          status: "ok",
+          brand: product.brand,
+          name: product.name,
+          method: result.method,
+          width: result.width,
+          height: result.height,
+          sourceWidth: result.sourceWidth,
+          sourceHeight: result.sourceHeight,
+          url: result.url,
+          hash: result.hash,
+          bytes: result.buffer.length,
+          size: OUTPUT.size,
+          quality: OUTPUT.quality,
+          upgradedAt: new Date().toISOString(),
+        };
+        ok++;
+        completed++;
+        console.log(
+          `[images] ${completed}/${queue.length} hq ${product.id} ${product.brand} ${product.name} (${result.method}, src ${result.sourceWidth}x${result.sourceHeight}, ${Math.round((prev.bytes || 0) / 1024)}KB -> ${Math.round(result.buffer.length / 1024)}KB, ${Date.now() - t0}ms)`,
+        );
+      } else if (result) {
         const outFile = path.join(outDir, `${product.id}.webp`);
         fs.writeFileSync(outFile, result.buffer);
         report[product.id] = {
@@ -529,9 +615,15 @@ async function main() {
           fetchedAt: new Date().toISOString(),
         };
         ok++;
+        completed++;
         console.log(
-          `[images] ${++completed}/${queue.length} ok ${product.id} ${product.brand} ${product.name} (${result.method}, ${result.width}x${result.height}, ${Math.round(result.buffer.length / 1024)}KB, ${Date.now() - t0}ms)`,
+          `[images] ${completed}/${queue.length} ok ${product.id} ${product.brand} ${product.name} (${result.method}, ${result.width}x${result.height}, ${Math.round(result.buffer.length / 1024)}KB, ${Date.now() - t0}ms)`,
         );
+      } else if (requality) {
+        // Keep the existing file and report entry untouched.
+        kept++;
+        completed++;
+        console.log(`[images] ${completed}/${queue.length} kept ${product.id} ${product.brand} ${product.name}`);
       } else {
         report[product.id] = {
           status: "failed",
@@ -540,16 +632,23 @@ async function main() {
           fetchedAt: new Date().toISOString(),
         };
         failed++;
-        console.log(`[images] ${++completed}/${queue.length} FAIL ${product.id} ${product.brand} ${product.name}`);
+        completed++;
+        console.log(`[images] ${completed}/${queue.length} FAIL ${product.id} ${product.brand} ${product.name}`);
       }
-      if (completed % 5 === 0) saveReport();
-      await sleep(120 + Math.floor(Math.random() * 220));
+      if (completed % 5 === 0 && !dryRun) saveReport();
+      await sleep(requality ? 60 + Math.floor(Math.random() * 120) : 120 + Math.floor(Math.random() * 220));
     }
   };
 
   await Promise.all(Array.from({ length: workers }, worker));
-  saveReport();
-  console.log(`[images] done: ${ok} ok, ${failed} failed in ${Math.round((Date.now() - started) / 1000)}s`);
+  if (!dryRun) saveReport();
+  if (requality) {
+    console.log(
+      `[images] done: ${ok} re-encoded, ${kept} kept, ${failed} failed in ${Math.round((Date.now() - started) / 1000)}s (${(bytesBefore / 1048576).toFixed(1)} MB -> ${(bytesAfter / 1048576).toFixed(1)} MB)`,
+    );
+  } else {
+    console.log(`[images] done: ${ok} ok, ${failed} failed in ${Math.round((Date.now() - started) / 1000)}s`);
+  }
 }
 
 main().catch((e) => {
