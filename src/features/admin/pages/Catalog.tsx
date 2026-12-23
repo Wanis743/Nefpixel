@@ -1,0 +1,1165 @@
+import { useMemo, useState, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Copy,
+  ImageOff,
+  Package,
+  Pencil,
+  Plus,
+  Search,
+  Shapes,
+  Tags,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  deleteBrand,
+  deleteCategory,
+  deleteProduct,
+  fetchAllBrands,
+  fetchAllCategories,
+  fetchAllProducts,
+  saveBrand,
+  saveCategory,
+  saveProduct,
+  type BrandInput,
+  type CategoryInput,
+  type ProductInput,
+} from "../../../lib/adminApi";
+import { formatMoney, formatNumber, localized, slugify } from "../../../lib/format";
+import { errorMessage } from "../../../lib/supabase";
+import type { Brand, Category, Localized, Product, ProductStatus, UseCase } from "../../../lib/types";
+import { useToast } from "../../../components/Toast";
+import CategoryIcon, { CATEGORY_ICON_KEYS } from "../../../components/CategoryIcon";
+import { Badge, ConfirmDialog, Drawer, EmptyState, ErrorBlock, LoadingBlock, PageHeader, Pagination } from "../ui";
+import { stockTone } from "../status";
+import { ImageUpload, GalleryUpload } from "../ImageUpload";
+import { completeLocalized, EMPTY_LOCALIZED, LocaleFields } from "../LocaleFields";
+import { adminLang, t } from "../i18n";
+
+type Tab = "products" | "categories" | "brands";
+type StockFilter = "all" | "in" | "low" | "out";
+type ProductSort = "default" | "name" | "price-asc" | "price-desc" | "stock-asc" | "newest";
+
+const PAGE_SIZE = 12;
+const STATUSES: ProductStatus[] = ["active", "draft", "archived"];
+// Labels are English keys translated when rendered.
+const USE_CASES: { key: UseCase; label: string }[] = [
+  { key: "gaming", label: "Gaming" },
+  { key: "creative", label: "Creative work" },
+  { key: "work", label: "Work & study" },
+];
+
+export default function Catalog() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [tab, setTab] = useState<Tab>("products");
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [brandFilter, setBrandFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<ProductStatus | "all">("all");
+  const [stockFilter, setStockFilter] = useState<StockFilter>("all");
+  const [sort, setSort] = useState<ProductSort>("default");
+  const [page, setPage] = useState(1);
+
+  const [productForm, setProductForm] = useState<Product | "new" | null>(null);
+  const [categoryForm, setCategoryForm] = useState<Category | "new" | null>(null);
+  const [brandForm, setBrandForm] = useState<Brand | "new" | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ type: Tab; id: string; name: string; note?: string } | null>(null);
+
+  const productsQuery = useQuery({ queryKey: ["admin", "products"], queryFn: fetchAllProducts });
+  const categoriesQuery = useQuery({ queryKey: ["admin", "categories"], queryFn: fetchAllCategories });
+  const brandsQuery = useQuery({ queryKey: ["admin", "brands"], queryFn: fetchAllBrands });
+
+  const categoryById = useMemo(
+    () => new Map((categoriesQuery.data ?? []).map((c) => [c.id, c])),
+    [categoriesQuery.data],
+  );
+  const brandById = useMemo(() => new Map((brandsQuery.data ?? []).map((b) => [b.id, b])), [brandsQuery.data]);
+
+  const resetPage = () => setPage(1);
+
+  const filteredProducts = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const list = (productsQuery.data ?? []).filter((product) => {
+      if (categoryFilter !== "all" && product.categoryId !== categoryFilter) return false;
+      if (brandFilter !== "all" && product.brandId !== brandFilter) return false;
+      if (statusFilter !== "all" && product.status !== statusFilter) return false;
+      if (stockFilter === "in" && product.stock <= 0) return false;
+      if (stockFilter === "out" && product.stock > 0) return false;
+      if (stockFilter === "low" && !(product.stock > 0 && product.stock <= product.lowStockThreshold)) return false;
+      if (!term) return true;
+      const category = categoryById.get(product.categoryId);
+      return [
+        product.name,
+        product.sku,
+        brandById.get(product.brandId)?.name ?? "",
+        category ? Object.values(category.name).join(" ") : "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(term);
+    });
+    switch (sort) {
+      case "name":
+        return [...list].sort((a, b) => a.name.localeCompare(b.name));
+      case "price-asc":
+        return [...list].sort((a, b) => a.price - b.price);
+      case "price-desc":
+        return [...list].sort((a, b) => b.price - a.price);
+      case "stock-asc":
+        return [...list].sort((a, b) => a.stock - b.stock);
+      case "newest":
+        return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      default:
+        return list;
+    }
+  }, [productsQuery.data, categoryFilter, brandFilter, statusFilter, stockFilter, sort, search, brandById, categoryById]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const visibleProducts = filteredProducts.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const hasProductFilters =
+    search.trim() !== "" ||
+    categoryFilter !== "all" ||
+    brandFilter !== "all" ||
+    statusFilter !== "all" ||
+    stockFilter !== "all" ||
+    sort !== "default";
+
+  const productCountByCategory = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of productsQuery.data ?? []) counts.set(p.categoryId, (counts.get(p.categoryId) ?? 0) + 1);
+    return counts;
+  }, [productsQuery.data]);
+  const productCountByBrand = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of productsQuery.data ?? []) counts.set(p.brandId, (counts.get(p.brandId) ?? 0) + 1);
+    return counts;
+  }, [productsQuery.data]);
+
+  const deleteMutation = useMutation({
+    mutationFn: async (target: { type: Tab; id: string }) => {
+      if (target.type === "products") await deleteProduct(target.id);
+      else if (target.type === "categories") await deleteCategory(target.id);
+      else await deleteBrand(target.id);
+    },
+    onSuccess: () => {
+      toast.push(`${deleteTarget?.type === "products" ? t("Product") : deleteTarget?.type === "categories" ? t("Category") : t("Brand")} deleted.`);
+      setDeleteTarget(null);
+      void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+    },
+    onError: (err) => {
+      setDeleteTarget(null);
+      toast.push(errorMessage(err), "error");
+    },
+  });
+
+  const duplicateMutation = useMutation({
+    mutationFn: (product: Product) => {
+      const suffix = Date.now().toString(36).slice(-4);
+      const input: ProductInput = {
+        sku: `${product.sku.slice(0, 24)}-C${suffix.toUpperCase()}`,
+        slug: `${product.slug.slice(0, 52)}-copy-${suffix}`,
+        name: `${product.name} (copy)`,
+        brandId: product.brandId,
+        categoryId: product.categoryId,
+        shortDescription: product.shortDescription,
+        description: product.description,
+        specs: product.specs,
+        price: product.price,
+        compareAtPrice: product.compareAtPrice,
+        costPrice: product.costPrice,
+        stock: 0,
+        lowStockThreshold: product.lowStockThreshold,
+        imageUrl: product.imageUrl,
+        gallery: product.gallery,
+        useCases: product.useCases,
+        status: "draft",
+        isFeatured: false,
+        isNew: false,
+        warrantyMonths: product.warrantyMonths,
+        sortOrder: product.sortOrder,
+      };
+      return saveProduct(input);
+    },
+    onSuccess: (saved) => {
+      toast.push(t("Duplicated as draft “{name}”. Add stock from Inventory before publishing.", { name: saved.name }));
+      void queryClient.invalidateQueries({ queryKey: ["admin"] });
+    },
+    onError: (err) => toast.push(errorMessage(err), "error"),
+  });
+
+  const header = (
+    <PageHeader
+      title={t("Catalog")}
+      subtitle={t("Products, categories and brands powering the storefront. Upload any photo and it is converted to WebP automatically.")}
+      actions={
+        <button
+          type="button"
+          className="adm-btn primary"
+          onClick={() => {
+            if (tab === "products") setProductForm("new");
+            else if (tab === "categories") setCategoryForm("new");
+            else setBrandForm("new");
+          }}
+        >
+          <Plus /> {tab === "products" ? t("Add product") : tab === "categories" ? t("Add category") : t("Add brand")}
+        </button>
+      }
+    />
+  );
+
+  if (productsQuery.isLoading || categoriesQuery.isLoading || brandsQuery.isLoading) {
+    return (
+      <>
+        {header}
+        <LoadingBlock label={t("Loading catalog…")} variant="table" />
+      </>
+    );
+  }
+  if (productsQuery.isError || categoriesQuery.isError || brandsQuery.isError) {
+    return (
+      <>
+        {header}
+        <ErrorBlock
+          message={errorMessage(productsQuery.error ?? categoriesQuery.error ?? brandsQuery.error)}
+          onRetry={() => {
+            void productsQuery.refetch();
+            void categoriesQuery.refetch();
+            void brandsQuery.refetch();
+          }}
+        />
+      </>
+    );
+  }
+
+  const products = productsQuery.data ?? [];
+  const categories = categoriesQuery.data ?? [];
+  const brands = brandsQuery.data ?? [];
+
+  return (
+    <>
+      {header}
+      <section className="adm-mini-stats">
+        <div>
+          <small>{t("Active products")}</small>
+          <b>{formatNumber(products.filter((p) => p.status === "active").length, adminLang())}</b>
+        </div>
+        <div>
+          <small>{t("Drafts")}</small>
+          <b>{formatNumber(products.filter((p) => p.status === "draft").length, adminLang())}</b>
+        </div>
+        <div>
+          <small>{t("Out of stock")}</small>
+          <b>{formatNumber(products.filter((p) => p.stock <= 0).length, adminLang())}</b>
+        </div>
+        <div>
+          <small>{t("Categories / Brands")}</small>
+          <b>
+            {formatNumber(categories.length, adminLang())} / {formatNumber(brands.length, adminLang())}
+          </b>
+        </div>
+      </section>
+
+      <div className="adm-card adm-toolbar-card">
+        <div className="adm-tabs">
+          {(
+            [
+              ["products", t("Products"), Package],
+              ["categories", t("Categories"), Shapes],
+              ["brands", t("Brands"), Tags],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button key={key} type="button" className={tab === key ? "active" : ""} onClick={() => setTab(key)}>
+              <Icon /> {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === "products" && (
+          <>
+            <div className="adm-toolbar">
+              <div className="adm-search">
+                <Search />
+                <input
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    resetPage();
+                  }}
+                  placeholder={t("Search product, SKU, brand…")}
+                  aria-label={t("Search products")}
+                />
+                {search && (
+                  <button
+                    type="button"
+                    aria-label={t("Clear search")}
+                    onClick={() => {
+                      setSearch("");
+                      resetPage();
+                    }}
+                  >
+                    <X />
+                  </button>
+                )}
+              </div>
+              <select
+                className="adm-select"
+                value={categoryFilter}
+                aria-label={t("Filter by category")}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  resetPage();
+                }}
+              >
+                <option value="all">{t("All categories")}</option>
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {localized(category.name, adminLang())}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="adm-select"
+                value={brandFilter}
+                aria-label={t("Filter by brand")}
+                onChange={(e) => {
+                  setBrandFilter(e.target.value);
+                  resetPage();
+                }}
+              >
+                <option value="all">{t("All brands")}</option>
+                {brands.map((brand) => (
+                  <option key={brand.id} value={brand.id}>
+                    {brand.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="adm-select"
+                value={statusFilter}
+                aria-label={t("Filter by status")}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value as ProductStatus | "all");
+                  resetPage();
+                }}
+              >
+                <option value="all">{t("All statuses")}</option>
+                {STATUSES.map((status) => (
+                  <option key={status} value={status}>
+                    {status[0].toUpperCase() + status.slice(1)}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="adm-select"
+                value={stockFilter}
+                aria-label={t("Filter by stock")}
+                onChange={(e) => {
+                  setStockFilter(e.target.value as StockFilter);
+                  resetPage();
+                }}
+              >
+                <option value="all">{t("Any stock")}</option>
+                <option value="in">{t("In stock")}</option>
+                <option value="low">{t("Low stock")}</option>
+                <option value="out">{t("Out of stock")}</option>
+              </select>
+              <select
+                className="adm-select"
+                value={sort}
+                aria-label={t("Sort products")}
+                onChange={(e) => {
+                  setSort(e.target.value as ProductSort);
+                  resetPage();
+                }}
+              >
+                <option value="default">{t("Default order")}</option>
+                <option value="name">{t("Name A–Z")}</option>
+                <option value="price-asc">{t("Price: low to high")}</option>
+                <option value="price-desc">{t("Price: high to low")}</option>
+                <option value="stock-asc">{t("Stock: lowest first")}</option>
+                <option value="newest">{t("Newest first")}</option>
+              </select>
+              {hasProductFilters && (
+                <button
+                  type="button"
+                  className="adm-btn ghost sm"
+                  onClick={() => {
+                    setSearch("");
+                    setCategoryFilter("all");
+                    setBrandFilter("all");
+                    setStatusFilter("all");
+                    setStockFilter("all");
+                    setSort("default");
+                    resetPage();
+                  }}
+                >
+                  {t("Clear filters")}</button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      {tab === "products" && (
+        <div className="adm-card adm-table-card">
+          {visibleProducts.length === 0 ? (
+            <EmptyState
+              icon={<Package />}
+              title={t("No products found")}
+              message={t("Try another filter or add a new product.")}
+              action={
+                <button type="button" className="adm-btn primary" onClick={() => setProductForm("new")}>
+                  <Plus /> {t("Add product")}</button>
+              }
+            />
+          ) : (
+            <div className="adm-table-wrap">
+              <table className="adm-table">
+                <thead>
+                  <tr>
+                    <th>{t("Product")}</th>
+                    <th>{t("SKU")}</th>
+                    <th>{t("Category")}</th>
+                    <th>{t("Price")}</th>
+                    <th>{t("Stock")}</th>
+                    <th>{t("Status")}</th>
+                    <th>{t("Flags")}</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleProducts.map((product) => {
+                    const stock = stockTone(product.stock, product.lowStockThreshold);
+                    const category = categoryById.get(product.categoryId);
+                    return (
+                      <tr key={product.id}>
+                        <td>
+                          <div className="adm-person">
+                            <span className="adm-thumb">
+                              {product.imageUrl ? <img src={product.imageUrl} alt="" /> : <ImageOff />}
+                            </span>
+                            <div>
+                              <b>{product.name}</b>
+                              <small>
+                                {brandById.get(product.brandId)?.name ?? "—"}
+                                {product.gallery.length > 0 ? ` · ${t("{n} gallery", { n: product.gallery.length })}` : ""}
+                              </small>
+                            </div>
+                          </div>
+                        </td>
+                        <td dir="ltr">{product.sku}</td>
+                        <td>{category ? localized(category.name, adminLang()) : "—"}</td>
+                        <td>
+                          <b>{formatMoney(product.price, adminLang())}</b>
+                          {product.compareAtPrice && product.compareAtPrice > product.price && (
+                            <small className="adm-strike">{formatMoney(product.compareAtPrice, adminLang())}</small>
+                          )}
+                        </td>
+                        <td>
+                          <Badge tone={stock.tone}>
+                            {product.stock} · {stock.label}
+                          </Badge>
+                        </td>
+                        <td>
+                          <Badge tone={product.status === "active" ? "green" : product.status === "draft" ? "amber" : "gray"}>
+                            {product.status === "active" ? t("Active") : product.status === "draft" ? t("Draft") : t("Archived")}
+                          </Badge>
+                        </td>
+                        <td>
+                          <div className="adm-flag-list">
+                            {product.isFeatured && <span>{t("Featured")}</span>}
+                            {product.isNew && <span>{t("New")}</span>}
+                            {product.compareAtPrice && product.compareAtPrice > product.price && <span className="pink">{t("Deal")}</span>}
+                          </div>
+                        </td>
+                        <td className="adm-cell-actions">
+                          <button
+                            type="button"
+                            className="adm-icon-btn"
+                            aria-label={`Duplicate ${product.name}`}
+                            title={t("Duplicate as draft")}
+                            disabled={duplicateMutation.isPending}
+                            onClick={() => duplicateMutation.mutate(product)}
+                          >
+                            <Copy />
+                          </button>
+                          <button type="button" className="adm-icon-btn" aria-label={`Edit ${product.name}`} onClick={() => setProductForm(product)}>
+                            <Pencil />
+                          </button>
+                          <button
+                            type="button"
+                            className="adm-icon-btn danger"
+                            aria-label={`Delete ${product.name}`}
+                            onClick={() =>
+                              setDeleteTarget({
+                                type: "products",
+                                id: product.id,
+                                name: product.name,
+                                note: t("Reviews, hero slides and stock history for this product will also be removed."),
+                              })
+                            }
+                          >
+                            <Trash2 />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <Pagination page={currentPage} pageCount={pageCount} total={filteredProducts.length} onChange={setPage} />
+        </div>
+      )}
+
+      {tab === "categories" && (
+        <div className="adm-card adm-table-card">
+          <div className="adm-table-wrap">
+            <table className="adm-table">
+              <thead>
+                <tr>
+                  <th>{t("Category")}</th>
+                  <th>{t("Slug")}</th>
+                  <th>{t("Products")}</th>
+                  <th>{t("Sort")}</th>
+                  <th>{t("Featured")}</th>
+                  <th>{t("Active")}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {categories.map((category) => (
+                  <tr key={category.id}>
+                    <td>
+                      <div className="adm-person">
+                        <span className="adm-thumb">
+                          {category.imageUrl ? <img src={category.imageUrl} alt="" /> : <CategoryIcon name={category.icon} />}
+                        </span>
+                        <div>
+                          <b>{category.name.en || category.name.fr}</b>
+                          <small>
+                            {category.name.fr} · {category.name.ar}
+                          </small>
+                        </div>
+                      </div>
+                    </td>
+                    <td dir="ltr">{category.slug}</td>
+                    <td>{productCountByCategory.get(category.id) ?? 0}</td>
+                    <td>{category.sortOrder}</td>
+                    <td>{category.isFeatured ? <Badge tone="pink">{t("Featured")}</Badge> : <span className="adm-muted">—</span>}</td>
+                    <td>{category.isActive ? <Badge tone="green">{t("Active")}</Badge> : <Badge tone="gray">{t("Hidden")}</Badge>}</td>
+                    <td className="adm-cell-actions">
+                      <button
+                        type="button"
+                        className="adm-icon-btn"
+                        aria-label={`Edit ${category.name.en || category.name.fr}`}
+                        onClick={() => setCategoryForm(category)}
+                      >
+                        <Pencil />
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-icon-btn danger"
+                        aria-label={`Delete ${category.name.en || category.name.fr}`}
+                        onClick={() =>
+                          setDeleteTarget({
+                            type: "categories",
+                            id: category.id,
+                            name: category.name.en || category.name.fr,
+                            note: t("Products must be moved to another category before it can be deleted."),
+                          })
+                        }
+                      >
+                        <Trash2 />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "brands" && (
+        <div className="adm-card adm-table-card">
+          <div className="adm-table-wrap">
+            <table className="adm-table">
+              <thead>
+                <tr>
+                  <th>{t("Brand")}</th>
+                  <th>{t("Slug")}</th>
+                  <th>{t("Products")}</th>
+                  <th>{t("Sort")}</th>
+                  <th>{t("Active")}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {brands.map((brand) => (
+                  <tr key={brand.id}>
+                    <td>
+                      <div className="adm-person">
+                        <span className="adm-thumb">
+                          {brand.logoUrl ? <img src={brand.logoUrl} alt="" /> : <Tags />}
+                        </span>
+                        <div>
+                          <b>{brand.name}</b>
+                        </div>
+                      </div>
+                    </td>
+                    <td dir="ltr">{brand.slug}</td>
+                    <td>{productCountByBrand.get(brand.id) ?? 0}</td>
+                    <td>{brand.sortOrder}</td>
+                    <td>{brand.isActive ? <Badge tone="green">{t("Active")}</Badge> : <Badge tone="gray">{t("Hidden")}</Badge>}</td>
+                    <td className="adm-cell-actions">
+                      <button type="button" className="adm-icon-btn" aria-label={`Edit ${brand.name}`} onClick={() => setBrandForm(brand)}>
+                        <Pencil />
+                      </button>
+                      <button
+                        type="button"
+                        className="adm-icon-btn danger"
+                        aria-label={`Delete ${brand.name}`}
+                        onClick={() =>
+                          setDeleteTarget({
+                            type: "brands",
+                            id: brand.id,
+                            name: brand.name,
+                            note: t("Products must be moved to another brand before it can be deleted."),
+                          })
+                        }
+                      >
+                        <Trash2 />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <Drawer
+        open={Boolean(productForm)}
+        onClose={() => setProductForm(null)}
+        title={productForm === "new" ? t("Add product") : t("Edit product")}
+        subtitle={productForm === "new" ? t("Create a product and publish it to the storefront.") : productForm ? `SKU ${productForm.sku}` : undefined}
+        wide
+      >
+        {productForm && (
+          <ProductForm
+            product={productForm === "new" ? null : productForm}
+            categories={categories}
+            brands={brands}
+            onCancel={() => setProductForm(null)}
+            onSaved={(saved) => {
+              setProductForm(null);
+              void queryClient.invalidateQueries({ queryKey: ["admin"] });
+              void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+              toast.push(productForm === "new" ? t("Product created.") : t("Product updated."));
+              if (productForm === "new" && saved) setTab("products");
+            }}
+          />
+        )}
+      </Drawer>
+
+      <Drawer
+        open={Boolean(categoryForm)}
+        onClose={() => setCategoryForm(null)}
+        title={categoryForm === "new" ? t("Add category") : t("Edit category")}
+        subtitle={t("Category names are stored in English, French and Arabic.")}
+      >
+        {categoryForm && (
+          <CategoryForm
+            category={categoryForm === "new" ? null : categoryForm}
+            onCancel={() => setCategoryForm(null)}
+            onSaved={() => {
+              setCategoryForm(null);
+              void queryClient.invalidateQueries({ queryKey: ["admin"] });
+              void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+              toast.push(categoryForm === "new" ? t("Category created.") : t("Category updated."));
+            }}
+          />
+        )}
+      </Drawer>
+
+      <Drawer
+        open={Boolean(brandForm)}
+        onClose={() => setBrandForm(null)}
+        title={brandForm === "new" ? t("Add brand") : t("Edit brand")}
+      >
+        {brandForm && (
+          <BrandForm
+            brand={brandForm === "new" ? null : brandForm}
+            onCancel={() => setBrandForm(null)}
+            onSaved={() => {
+              setBrandForm(null);
+              void queryClient.invalidateQueries({ queryKey: ["admin"] });
+              void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+              toast.push(brandForm === "new" ? t("Brand created.") : t("Brand updated."));
+            }}
+          />
+        )}
+      </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={
+          deleteTarget?.type === "products"
+            ? t("Delete product?")
+            : deleteTarget?.type === "categories"
+              ? t("Delete category?")
+              : t("Delete brand?")
+        }
+        message={t("“{name}” will be permanently removed. {note}", {
+          name: deleteTarget?.name ?? "",
+          note: deleteTarget?.note ?? "",
+        }).trim()}
+        confirmLabel={t("Delete permanently")}
+        busy={deleteMutation.isPending}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate({ type: deleteTarget.type, id: deleteTarget.id });
+        }}
+      />
+    </>
+  );
+}
+
+function ProductForm({
+  product,
+  categories,
+  brands,
+  onCancel,
+  onSaved,
+}: {
+  product: Product | null;
+  categories: Category[];
+  brands: Brand[];
+  onCancel: () => void;
+  onSaved: (saved: Product | null) => void;
+}) {
+  const [name, setName] = useState(product?.name ?? "");
+  const [slug, setSlug] = useState(product?.slug ?? "");
+  const [sku, setSku] = useState(product?.sku ?? "");
+  const [brandId, setBrandId] = useState(product?.brandId ?? brands[0]?.id ?? "");
+  const [categoryId, setCategoryId] = useState(product?.categoryId ?? categories[0]?.id ?? "");
+  const [status, setStatus] = useState<ProductStatus>(product?.status ?? "active");
+  const [price, setPrice] = useState(String(product?.price ?? ""));
+  const [compareAtPrice, setCompareAtPrice] = useState(product?.compareAtPrice ? String(product.compareAtPrice) : "");
+  const [costPrice, setCostPrice] = useState(String(product?.costPrice ?? "0"));
+  const [stock, setStock] = useState(String(product?.stock ?? "0"));
+  const [lowStockThreshold, setLowStockThreshold] = useState(String(product?.lowStockThreshold ?? "5"));
+  const [imageUrl, setImageUrl] = useState(product?.imageUrl ?? "");
+  const [gallery, setGallery] = useState<string[]>(product?.gallery ?? []);
+  const [useCases, setUseCases] = useState<UseCase[]>(product?.useCases ?? []);
+  const [isFeatured, setIsFeatured] = useState(product?.isFeatured ?? false);
+  const [isNew, setIsNew] = useState(product?.isNew ?? false);
+  const [warrantyMonths, setWarrantyMonths] = useState(String(product?.warrantyMonths ?? "12"));
+  const [sortOrder, setSortOrder] = useState(String(product?.sortOrder ?? "0"));
+  const [specsText, setSpecsText] = useState((product?.specs ?? []).join("\n"));
+  const [shortDescription, setShortDescription] = useState<Localized>(product?.shortDescription ?? { ...EMPTY_LOCALIZED });
+  const [description, setDescription] = useState<Localized>(product?.description ?? { ...EMPTY_LOCALIZED });
+  const [error, setError] = useState("");
+
+  const mutation = useMutation({
+    mutationFn: (input: ProductInput) => saveProduct(input, product?.id),
+    onSuccess: (saved) => onSaved(saved),
+    onError: (err) => setError(errorMessage(err)),
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    const numPrice = Number(price);
+    const numCompare = compareAtPrice.trim() === "" ? null : Number(compareAtPrice);
+    const numCost = Number(costPrice || 0);
+    const numStock = Number(stock || 0);
+    const numThreshold = Number(lowStockThreshold || 0);
+    const numWarranty = Number(warrantyMonths || 0);
+    const numSort = Number(sortOrder || 0);
+    if (name.trim().length < 2) return setError(t("Product name is required."));
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.trim())) return setError(t("Slug must use lowercase letters, numbers and hyphens."));
+    if (!sku.trim()) return setError(t("SKU is required."));
+    if (!brandId || !categoryId) return setError(t("Choose a brand and a category."));
+    if (!Number.isFinite(numPrice) || numPrice < 0) return setError(t("Price must be zero or more."));
+    if (numCompare !== null && (!Number.isFinite(numCompare) || numCompare <= numPrice)) {
+      return setError(t("Compare-at price must be higher than the selling price."));
+    }
+    if (!Number.isFinite(numCost) || numCost < 0) return setError(t("Cost price must be zero or more."));
+    if (!product && (!Number.isInteger(numStock) || numStock < 0)) return setError(t("Opening stock must be a whole number, zero or more."));
+    if (!Number.isInteger(numThreshold) || numThreshold < 0) return setError(t("Low-stock threshold must be zero or more."));
+    if (!Number.isInteger(numWarranty) || numWarranty < 0) return setError(t("Warranty must be zero or more months."));
+    const specs = specsText.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (!specs.length) return setError(t("Add at least one specification (one per line)."));
+    mutation.mutate({
+      sku: sku.trim(),
+      slug: slug.trim(),
+      name: name.trim(),
+      brandId,
+      categoryId,
+      shortDescription: completeLocalized(shortDescription, specs.slice(0, 3).join(" · ")),
+      description: completeLocalized(description, name.trim()),
+      specs,
+      price: numPrice,
+      compareAtPrice: numCompare,
+      costPrice: numCost,
+      stock: numStock,
+      lowStockThreshold: numThreshold,
+      imageUrl: imageUrl.trim() || null,
+      gallery,
+      useCases,
+      status,
+      isFeatured,
+      isNew,
+      warrantyMonths: numWarranty,
+      sortOrder: numSort,
+    });
+  }
+
+  return (
+    <form className="adm-form" onSubmit={submit}>
+      <div className="adm-form-row">
+        <label>
+          {t("Product name *")}<input
+            value={name}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (!product && (!slug || slug === slugify(name))) setSlug(slugify(next));
+              setName(next);
+            }}
+            required
+            autoFocus
+          />
+        </label>
+        <label>
+          {t("SKU *")}<input value={sku} onChange={(e) => setSku(e.target.value.toUpperCase())} required dir="ltr" placeholder="NP-2001" />
+        </label>
+      </div>
+      <div className="adm-form-row">
+        <label>
+          {t("Slug *")}<div className="adm-input-action">
+            <input value={slug} onChange={(e) => setSlug(slugify(e.target.value))} required dir="ltr" />
+            <button type="button" className="adm-btn ghost sm" onClick={() => setSlug(slugify(name))}>
+              {t("Generate")}</button>
+          </div>
+        </label>
+        <label>
+          {t("Status")}<select className="adm-select" value={status} onChange={(e) => setStatus(e.target.value as ProductStatus)}>
+            {STATUSES.map((value) => (
+              <option key={value} value={value}>
+                {value[0].toUpperCase() + value.slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="adm-form-row">
+        <label>
+          {t("Brand *")}<select className="adm-select" value={brandId} onChange={(e) => setBrandId(e.target.value)}>
+            {brands.map((brand) => (
+              <option key={brand.id} value={brand.id}>
+                {brand.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {t("Category *")}<select className="adm-select" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {localized(category.name, adminLang())}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="adm-form-row three">
+        <label>
+          {t("Selling price (DA) *")}<input type="number" min="0" step="1" value={price} onChange={(e) => setPrice(e.target.value)} required />
+        </label>
+        <label>
+          {t("Compare-at price (DA)")}<input type="number" min="0" step="1" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder={t("Optional")} />
+        </label>
+        <label>
+          {t("Cost price (DA)")}<input type="number" min="0" step="1" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} />
+        </label>
+      </div>
+      <div className="adm-form-row three">
+        <label>
+          {product ? t("Stock on hand") : t("Opening stock *")}
+          {product ? (
+            <input value={`${product.stock} units`} disabled />
+          ) : (
+            <input type="number" min="0" step="1" value={stock} onChange={(e) => setStock(e.target.value)} required />
+          )}
+        </label>
+        <label>
+          {t("Low-stock threshold")}<input type="number" min="0" step="1" value={lowStockThreshold} onChange={(e) => setLowStockThreshold(e.target.value)} />
+        </label>
+        <label>
+          {t("Sort order")}<input type="number" step="1" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
+        </label>
+      </div>
+      {product && (
+        <p className="adm-hint">{t("Stock is adjusted from the Inventory page so every movement is recorded in the ledger.")}</p>
+      )}
+
+      <ImageUpload
+        value={imageUrl}
+        onChange={setImageUrl}
+        folder="products"
+        shape="product"
+        label={t("Main product photo")}
+        hint={t("White or transparent backgrounds are trimmed automatically.")}
+      />
+      <GalleryUpload value={gallery} onChange={setGallery} folder="products" />
+
+      <LocaleFields
+        label={t("Short description")}
+        value={shortDescription}
+        onChange={setShortDescription}
+        hint={t("Shown on cards and search results. Defaults to the first specifications when left empty.")}
+      />
+      <LocaleFields
+        label={t("Full description")}
+        value={description}
+        onChange={setDescription}
+        multiline
+        rows={3}
+        hint={t("Shown on the product panel.")}
+      />
+
+      <label>
+        {t("Specifications (one per line) *")}<textarea
+          rows={5}
+          value={specsText}
+          onChange={(e) => setSpecsText(e.target.value)}
+          dir="ltr"
+          placeholder={"Ryzen 7 7800X3D\nRTX 5070 Ti\n32 GB DDR5"}
+        />
+      </label>
+
+      <div className="adm-form-row three">
+        <label>
+          {t("Warranty (months)")}<input type="number" min="0" step="1" value={warrantyMonths} onChange={(e) => setWarrantyMonths(e.target.value)} />
+        </label>
+        <div className="adm-field">
+          <span>{t("Use cases")}</span>
+          <div className="adm-check-list">
+            {USE_CASES.map((useCase) => (
+              <label key={useCase.key}>
+                <input
+                  type="checkbox"
+                  checked={useCases.includes(useCase.key)}
+                  onChange={() =>
+                    setUseCases((prev) => (prev.includes(useCase.key) ? prev.filter((u) => u !== useCase.key) : [...prev, useCase.key]))
+                  }
+                />
+                {t(useCase.label)}
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="adm-field">
+          <span>{t("Merchandising")}</span>
+          <div className="adm-check-list">
+            <label>
+              <input type="checkbox" checked={isFeatured} onChange={() => setIsFeatured((v) => !v)} /> {t("Featured")}</label>
+            <label>
+              <input type="checkbox" checked={isNew} onChange={() => setIsNew((v) => !v)} /> {t("New arrival")}</label>
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <p className="adm-form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="adm-form-actions">
+        <button type="button" className="adm-btn ghost" onClick={onCancel} disabled={mutation.isPending}>
+          {t("Cancel")}</button>
+        <button type="submit" className="adm-btn primary" disabled={mutation.isPending}>
+          {mutation.isPending ? t("Saving…") : product ? t("Save changes") : t("Create product")}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function CategoryForm({
+  category,
+  onCancel,
+  onSaved,
+}: {
+  category: Category | null;
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const [slug, setSlug] = useState(category?.slug ?? "");
+  const [name, setName] = useState<Localized>(category?.name ?? { ...EMPTY_LOCALIZED });
+  const [icon, setIcon] = useState(category?.icon ?? "grid");
+  const [imageUrl, setImageUrl] = useState(category?.imageUrl ?? "");
+  const [isFeatured, setIsFeatured] = useState(category?.isFeatured ?? false);
+  const [sortOrder, setSortOrder] = useState(String(category?.sortOrder ?? "0"));
+  const [isActive, setIsActive] = useState(category?.isActive ?? true);
+  const [error, setError] = useState("");
+
+  const mutation = useMutation({
+    mutationFn: (input: CategoryInput) => saveCategory(input, category?.id),
+    onSuccess: onSaved,
+    onError: (err) => setError(errorMessage(err)),
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.trim())) return setError(t("Slug must use lowercase letters, numbers and hyphens."));
+    if (name.en.trim().length < 2 && name.fr.trim().length < 2) return setError(t("English name is required."));
+    mutation.mutate({
+      slug: slug.trim(),
+      name: completeLocalized(name, slug.trim()),
+      icon,
+      imageUrl: imageUrl.trim() || null,
+      isFeatured,
+      sortOrder: Number(sortOrder || 0),
+      isActive,
+    });
+  }
+
+  return (
+    <form className="adm-form" onSubmit={submit}>
+      <label>
+        {t("Slug *")}<div className="adm-input-action">
+          <input value={slug} onChange={(e) => setSlug(slugify(e.target.value))} required dir="ltr" />
+          <button type="button" className="adm-btn ghost sm" onClick={() => setSlug(slugify(name.en || name.fr))}>
+            {t("Generate")}</button>
+        </div>
+      </label>
+      <LocaleFields label={t("Category name")} value={name} onChange={setName} required />
+      <div className="adm-form-row">
+        <label>
+          {t("Icon")}<select className="adm-select" value={icon} onChange={(e) => setIcon(e.target.value)}>
+            {CATEGORY_ICON_KEYS.map((key) => (
+              <option key={key} value={key}>
+                {key}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {t("Sort order")}<input type="number" step="1" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
+        </label>
+      </div>
+      <ImageUpload
+        value={imageUrl}
+        onChange={setImageUrl}
+        folder="categories"
+        shape="product"
+        label={t("Category tile image")}
+        hint={t("Used on the homepage category tiles and menu. The icon is shown when empty.")}
+      />
+      <div className="adm-check-row">
+        <label>
+          <input type="checkbox" checked={isFeatured} onChange={() => setIsFeatured((v) => !v)} /> {t("Show on homepage tiles")}</label>
+        <label>
+          <input type="checkbox" checked={isActive} onChange={() => setIsActive((v) => !v)} /> {t("Active")}</label>
+      </div>
+      {error && (
+        <p className="adm-form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="adm-form-actions">
+        <button type="button" className="adm-btn ghost" onClick={onCancel} disabled={mutation.isPending}>
+          {t("Cancel")}</button>
+        <button type="submit" className="adm-btn primary" disabled={mutation.isPending}>
+          {mutation.isPending ? t("Saving…") : category ? t("Save changes") : t("Create category")}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function BrandForm({
+  brand,
+  onCancel,
+  onSaved,
+}: {
+  brand: Brand | null;
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState(brand?.name ?? "");
+  const [slug, setSlug] = useState(brand?.slug ?? "");
+  const [logoUrl, setLogoUrl] = useState(brand?.logoUrl ?? "");
+  const [sortOrder, setSortOrder] = useState(String(brand?.sortOrder ?? "0"));
+  const [isActive, setIsActive] = useState(brand?.isActive ?? true);
+  const [error, setError] = useState("");
+
+  const mutation = useMutation({
+    mutationFn: (input: BrandInput) => saveBrand(input, brand?.id),
+    onSuccess: onSaved,
+    onError: (err) => setError(errorMessage(err)),
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (name.trim().length < 1) return setError(t("Brand name is required."));
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.trim())) return setError(t("Slug must use lowercase letters, numbers and hyphens."));
+    mutation.mutate({
+      name: name.trim(),
+      slug: slug.trim(),
+      logoUrl: logoUrl.trim() || null,
+      sortOrder: Number(sortOrder || 0),
+      isActive,
+    });
+  }
+
+  return (
+    <form className="adm-form" onSubmit={submit}>
+      <label>
+        {t("Brand name *")}<input
+          value={name}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (!brand && (!slug || slug === slugify(name))) setSlug(slugify(next));
+            setName(next);
+          }}
+          required
+          autoFocus
+        />
+      </label>
+      <label>
+        {t("Slug *")}<input value={slug} onChange={(e) => setSlug(slugify(e.target.value))} required dir="ltr" />
+      </label>
+      <ImageUpload value={logoUrl} onChange={setLogoUrl} folder="brands" shape="logo" label={t("Brand logo (optional)")} />
+      <label>
+        {t("Sort order")}<input type="number" step="1" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} />
+      </label>
+      <label className="adm-check-row">
+        <input type="checkbox" checked={isActive} onChange={() => setIsActive((v) => !v)} /> {t("Active on storefront")}</label>
+      {error && (
+        <p className="adm-form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="adm-form-actions">
+        <button type="button" className="adm-btn ghost" onClick={onCancel} disabled={mutation.isPending}>
+          {t("Cancel")}</button>
+        <button type="submit" className="adm-btn primary" disabled={mutation.isPending}>
+          {mutation.isPending ? t("Saving…") : brand ? t("Save changes") : t("Create brand")}
+        </button>
+      </div>
+    </form>
+  );
+}

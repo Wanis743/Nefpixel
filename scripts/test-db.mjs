@@ -1,0 +1,492 @@
+// Integration tests for the PostgreSQL schema, RLS, grants and RPCs using embedded Postgres.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
+
+const db = new PGlite();
+await db.exec(read("supabase/local/auth_bootstrap.sql"));
+const migrations = fs
+  .readdirSync(path.join(root, "supabase/migrations"))
+  .filter((name) => name.endsWith(".sql"))
+  .sort();
+for (const file of migrations) await db.exec(read(`supabase/migrations/${file}`));
+await db.exec(read("supabase/seed.sql"));
+
+const OWNER_ID = "90000000-0000-4000-8000-000000000001";
+const MANAGER_ID = "90000000-0000-4000-8000-000000000002";
+const SUPPORT_ID = "90000000-0000-4000-8000-000000000003";
+const ADMIN_ID = "90000000-0000-4000-8000-000000000004";
+const NOBODY_ID = "90000000-0000-4000-8000-000000000099";
+
+await db.query(
+  `insert into auth.users (id, email, raw_user_meta_data, raw_app_meta_data) values
+    ($1, 'owner@nefpixel.test', '{"full_name":"Owner"}', '{"nefpixel_role":"owner"}'),
+    ($2, 'manager@nefpixel.test', '{"full_name":"Manager"}', '{"nefpixel_role":"manager"}'),
+    ($3, 'support@nefpixel.test', '{"full_name":"Support"}', '{"nefpixel_role":"support"}'),
+    ($4, 'admin@nefpixel.test', '{"full_name":"Admin"}', '{"nefpixel_role":"admin"}')`,
+  [OWNER_ID, MANAGER_ID, SUPPORT_ID, ADMIN_ID],
+);
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra = "") {
+  if (cond) {
+    passed++;
+    console.log(`  ok  ${name}`);
+  } else {
+    failed++;
+    console.error(`FAIL  ${name} ${extra}`);
+  }
+}
+async function asRole(role, sub, fn) {
+  return db.transaction(async (tx) => {
+    await tx.exec(`set local role ${role}`);
+    if (sub) {
+      await tx.query("select set_config('request.jwt.claims', $1, true)", [
+        JSON.stringify({ sub, role }),
+      ]);
+    } else {
+      await tx.query("select set_config('request.jwt.claims', $1, true)", [
+        JSON.stringify({ role }),
+      ]);
+    }
+    return fn(tx);
+  });
+}
+async function expectFail(name, fn) {
+  try {
+    await fn();
+    check(name, false, "expected failure");
+  } catch (e) {
+    check(name, true);
+    if (process.env.DEBUG_SQL) console.log("     ->", e.message);
+  }
+}
+const rpc = async (tx, fn, args = {}) => {
+  const meta = await tx.query(
+    `select p.proname, p.proargnames,
+            array(select format_type(t, null) from unnest(p.proargtypes::oid[]) t) as types
+       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname = $1 limit 1`,
+    [fn],
+  );
+  if (!meta.rows.length) throw new Error(`Unknown function ${fn}`);
+  const names = meta.rows[0].proargnames || [];
+  const types = meta.rows[0].types || [];
+  const params = [];
+  const casts = [];
+  names.forEach((name, i) => {
+    if (!(name in args)) return;
+    const value = args[name];
+    params.push(typeof value === "object" && value !== null ? JSON.stringify(value) : value);
+    casts.push(`${name} => $${params.length}::${types[i]}`);
+  });
+  const res = await tx.query(`select public.${fn}(${casts.join(", ")}) as result`, params);
+  return res.rows[0]?.result;
+};
+
+console.log("Account model & sign-up lockdown");
+const profiles = await db.query("select email, role from public.profiles order by email");
+check(
+  "staff profiles are created from service metadata",
+  profiles.rows.length === 4 && profiles.rows.every((p) => ["owner", "admin", "manager", "support"].includes(p.role)),
+  JSON.stringify(profiles.rows),
+);
+await expectFail("public signup without service metadata is blocked", () =>
+  db.query(
+    "insert into auth.users (id, email, raw_user_meta_data) values ('90000000-0000-4000-8000-000000000010','guest@nefpixel.test','{}')",
+  ),
+);
+await expectFail("user_metadata cannot self-assign a staff role", () =>
+  db.query(
+    `insert into auth.users (id, email, raw_user_meta_data) values
+      ('90000000-0000-4000-8000-000000000011','guest2@nefpixel.test','{"nefpixel_role":"owner"}')`,
+  ),
+);
+await expectFail("customer role can no longer be assigned", () =>
+  asRole("authenticated", OWNER_ID, (tx) =>
+    rpc(tx, "admin_set_staff_role", { p_profile_id: SUPPORT_ID, p_role: "customer", p_is_active: true }),
+  ),
+);
+
+console.log("Public storefront access & column minimisation");
+const SAFE_PRODUCT_COLUMNS =
+  "id, sku, slug, name, brand_id, category_id, short_description, description, specs, price, compare_at_price, stock, image_url, gallery, use_cases, status, is_featured, is_new, warranty_months, weight_grams, sort_order, created_at, updated_at";
+const publicView = await asRole("anon", null, async (tx) => {
+  const products = await tx.query(`select ${SAFE_PRODUCT_COLUMNS} from public.products`);
+  const categories = await tx.query("select id from public.categories");
+  const settings = await tx.query("select * from public.store_settings");
+  const reviews = await tx.query("select id, product_id, author_name, rating, title, body, status, is_verified, created_at from public.product_reviews");
+  const best = await tx.query("select public.get_bestseller_ids(4) as ids");
+  return {
+    products: products.rows.length,
+    categories: categories.rows.length,
+    settings: settings.rows[0],
+    reviews: reviews.rows.length,
+    best: best.rows[0].ids,
+  };
+});
+const CATALOG_SIZE = 1078;
+check("anon reads all active products (safe columns)", publicView.products === CATALOG_SIZE);
+check("anon reads 17 categories", publicView.categories === 17);
+check("anon reads store settings", publicView.settings?.store_name === "NEFPIXEL");
+check("store defaults to English", publicView.settings?.default_lang === "en");
+
+console.log("Content tables & storage grants");
+const contentView = await asRole("anon", null, async (tx) => {
+  const legal = await tx.query("select slug, title, body from public.legal_pages where is_active");
+  const guides = await tx.query("select id, title, body from public.buying_guides where is_active");
+  return { legal: legal.rows.length, guides: guides.rows.length, legalSlugs: legal.rows.map((r) => r.slug) };
+});
+check("anon reads published legal pages", contentView.legal === 5 && contentView.legalSlugs.includes("privacy"), JSON.stringify(contentView));
+check("anon reads buying guides", contentView.guides === 5);
+await expectFail("anon cannot write legal pages", () =>
+  asRole("anon", null, (tx) => tx.query("insert into public.legal_pages (slug, title) values ('x', '{}'::jsonb)")),
+);
+await expectFail("support cannot edit legal pages", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) => tx.query("update public.legal_pages set sort_order = 99 where slug = 'privacy' returning id")),
+);
+const managerLegal = await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.legal_pages set summary = summary where slug = 'privacy' returning slug"),
+);
+check("manager can edit legal pages", managerLegal.rows.length === 1);
+await expectFail("anon cannot write buying guides", () =>
+  asRole("anon", null, (tx) => tx.query("insert into public.buying_guides (title) values ('{}'::jsonb)")),
+);
+check("anon reads approved reviews (safe columns)", publicView.reviews > 0);
+check("bestseller RPC returns product ids", Array.isArray(publicView.best) && publicView.best.length === 4);
+
+await expectFail("anon cannot read product cost prices", () =>
+  asRole("anon", null, (tx) => tx.query("select cost_price from public.products limit 1")),
+);
+await expectFail("anon cannot select * from products", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.products limit 1")),
+);
+await expectFail("anon cannot read review customer_id", () =>
+  asRole("anon", null, (tx) => tx.query("select customer_id from public.product_reviews limit 1")),
+);
+await expectFail("anon cannot read customers", () => asRole("anon", null, (tx) => tx.query("select * from public.customers")));
+await expectFail("anon cannot read orders", () => asRole("anon", null, (tx) => tx.query("select * from public.orders")));
+await expectFail("anon cannot read promotions", () => asRole("anon", null, (tx) => tx.query("select * from public.promotions")));
+await expectFail("anon cannot read profiles", () => asRole("anon", null, (tx) => tx.query("select * from public.profiles")));
+await expectFail("anon cannot update products", () => asRole("anon", null, (tx) => tx.query("update public.products set price=1")));
+await expectFail("anon cannot read newsletter", () => asRole("anon", null, (tx) => tx.query("select * from public.newsletter_subscribers")));
+await expectFail("anon cannot call dashboard RPC", () => asRole("anon", null, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 })));
+await expectFail("anon cannot read private rate limits", () =>
+  asRole("anon", null, (tx) => tx.query("select * from private.rate_limits")),
+);
+
+// A signed-in auth user without a staff profile gets nothing (no public policy applies).
+const nobodyView = await asRole("authenticated", NOBODY_ID, async (tx) => {
+  const products = await tx.query("select id from public.products");
+  const customers = await tx.query("select id from public.customers");
+  const ownProfiles = await tx.query("select id from public.profiles");
+  return { products: products.rows.length, customers: customers.rows.length, profiles: ownProfiles.rows.length };
+});
+check("non-staff auth user sees no catalog", nobodyView.products === 0);
+check("non-staff auth user sees no customers", nobodyView.customers === 0);
+check("non-staff auth user sees no profiles", nobodyView.profiles === 0);
+await expectFail("non-staff auth user cannot call dashboard RPC", () =>
+  asRole("authenticated", NOBODY_ID, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 })),
+);
+
+// A draft product must be hidden from the storefront but visible to staff.
+await db.query("update public.products set status='draft' where sku='NP-1001'");
+const hidden = await asRole("anon", null, async (tx) => (await tx.query("select count(*)::int c from public.products")).rows[0].c);
+check("draft product hidden from anon", hidden === CATALOG_SIZE - 1);
+const staffSees = await asRole("authenticated", SUPPORT_ID, async (tx) => (await tx.query("select count(*)::int c from public.products")).rows[0].c);
+check("support sees draft product", staffSees === CATALOG_SIZE);
+await db.query("update public.products set status='active' where sku='NP-1001'");
+
+console.log("Promo validation");
+const promo = await asRole("anon", null, async (tx) => {
+  const vx = (await tx.query("select id, price from public.products where sku='NP-1001'")).rows[0];
+  const valid = await rpc(tx, "validate_promotion", { p_code: "welcome5", p_items: [{ product_id: vx.id, quantity: 1 }] });
+  const bad = await rpc(tx, "validate_promotion", { p_code: "NOPE", p_items: [{ product_id: vx.id, quantity: 1 }] });
+  const wrongScope = await rpc(tx, "validate_promotion", { p_code: "FROST25", p_items: [{ product_id: vx.id, quantity: 1 }] });
+  return { valid, bad, wrongScope };
+});
+check("WELCOME5 computes 5% discount", promo.valid.valid === true && Number(promo.valid.discount_total) === 17495);
+check("unknown promo rejected", promo.bad.valid === false);
+check("product-scoped promo rejected for other product", promo.wrongScope.valid === false);
+check(
+  "promo failures use a generic message (no code oracle)",
+  promo.bad.message === promo.wrongScope.message && /invalid or not applicable/i.test(promo.bad.message),
+  JSON.stringify(promo),
+);
+
+console.log("Guest checkout");
+const algiersCity = await db.query("select id from public.cities where wilaya_code='16' and name_fr='Bab Ezzouar'");
+const cityId = Number(algiersCity.rows[0].id);
+const customerPayload = {
+  full_name: "Test Buyer",
+  phone: "+213550112233",
+  email: "test.buyer@example.dz",
+  wilaya_code: "16",
+  city_id: cityId,
+  address: "10 Rue de Test, Bab Ezzouar",
+};
+const orderKey = "test-idempotency-key-0001";
+const orderPayload = {
+  customer: customerPayload,
+  delivery: { method: "home" },
+  items: [
+    { product_id: "30000000-0000-4000-8000-000000000001", quantity: 1 },
+    { product_id: "30000000-0000-4000-8000-000000000001", quantity: 1 },
+    { product_id: "30000000-0000-4000-8000-000000000005", quantity: 2 },
+  ],
+  promo_code: "WELCOME5",
+  payment_method: "cod",
+  notes: "Call on arrival",
+  idempotency_key: orderKey,
+};
+const beforeStock = Number((await db.query("select stock from public.products where sku='NP-1001'")).rows[0].stock);
+const placed = await asRole("anon", null, (tx) => rpc(tx, "place_order", { p_payload: orderPayload }));
+const expectedSubtotal = 349900 * 2 + 28900 * 2;
+check("order number uses random non-sequential reference", /^NP-\d{4}-[A-F0-9]{10}$/.test(placed.order_number), JSON.stringify(placed));
+check("subtotal computed server-side", Number(placed.subtotal) === expectedSubtotal);
+check("promo discount computed server-side", Number(placed.discount_total) === Math.round(expectedSubtotal * 0.05 * 100) / 100);
+check("home delivery fee applied", Number(placed.delivery_fee) === 500);
+check("total = subtotal - discount + delivery", Number(placed.total) === expectedSubtotal - Number(placed.discount_total) + 500);
+check("new guest CRM customer created", Boolean(placed.customer_id));
+const storedCustomer = await db.query("select phone from public.customers where id=$1", [placed.customer_id]);
+check("phone stored in canonical local format", storedCustomer.rows[0]?.phone === "0550112233", JSON.stringify(storedCustomer.rows));
+const afterStock = Number((await db.query("select stock from public.products where sku='NP-1001'")).rows[0].stock);
+check("stock decremented by 2", afterStock === beforeStock - 2);
+const eventCount = Number((await db.query("select count(*)::int c from public.order_events where order_id=$1", [placed.order_id])).rows[0].c);
+check("initial order event recorded", eventCount === 1);
+const promoUsed = Number((await db.query("select used_count from public.promotions where code='WELCOME5'")).rows[0].used_count);
+check("promo usage incremented", promoUsed === 3);
+
+const replayed = await asRole("anon", null, (tx) => rpc(tx, "place_order", { p_payload: orderPayload }));
+const afterReplayStock = Number((await db.query("select stock from public.products where sku='NP-1001'")).rows[0].stock);
+const promoUsedAfterReplay = Number((await db.query("select used_count from public.promotions where code='WELCOME5'")).rows[0].used_count);
+check("idempotent replay returns the same order", replayed.order_number === placed.order_number && replayed.replayed === true, JSON.stringify(replayed));
+check("idempotent replay does not decrement stock again", afterReplayStock === afterStock);
+check("idempotent replay does not consume promo again", promoUsedAfterReplay === promoUsed);
+await expectFail("idempotency key cannot be reused with another phone", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: { ...orderPayload, customer: { ...customerPayload, phone: "0550112299" } },
+    }),
+  ),
+);
+
+const tracked = await asRole("anon", null, (tx) =>
+  rpc(tx, "track_order", { p_order_number: placed.order_number, p_phone: "0550112233" }),
+);
+check("track_order accepts local phone and returns items + events", tracked?.items?.length === 2 && tracked?.events?.length === 1);
+check(
+  "track_order exposes only the customer-facing note, never address/name/internal notes",
+  tracked.customer_name === undefined &&
+    tracked.address === undefined &&
+    tracked.events[0].note === "Order placed. We will contact you to confirm." &&
+    tracked.delivery_days_min > 0 &&
+    tracked.delivery_days_max >= tracked.delivery_days_min &&
+    tracked.carrier === "" &&
+    tracked.tracking_number === "",
+  JSON.stringify(tracked),
+);
+const trackedWrong = await asRole("anon", null, (tx) =>
+  rpc(tx, "track_order", { p_order_number: placed.order_number, p_phone: "0559999999" }),
+);
+check("track_order rejects wrong phone", trackedWrong === null);
+
+const badPayload = (phone, patch = {}) => ({
+  customer: { ...customerPayload, phone, ...(patch.customer || {}) },
+  delivery: { method: "home", ...(patch.delivery || {}) },
+  items: patch.items || [{ product_id: "30000000-0000-4000-8000-000000000001", quantity: 1 }],
+  payment_method: patch.payment_method || "cod",
+  ...(patch.extra || {}),
+});
+await expectFail("invalid phone rejected", () =>
+  asRole("anon", null, (tx) => rpc(tx, "place_order", { p_payload: badPayload("123") })),
+);
+await expectFail("relay unavailable rejected", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: badPayload("0550112234", { customer: { wilaya_code: "15", city_id: 1 }, delivery: { method: "relay" } }),
+    }),
+  ),
+);
+await expectFail("wrong municipality rejected", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", { p_payload: badPayload("0550112235", { customer: { wilaya_code: "31" } }) }),
+  ),
+);
+await expectFail("out-of-stock product rejected", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: badPayload("0550112236", { items: [{ product_id: "30000000-0000-4000-8000-000000000014", quantity: 1 }] }),
+    }),
+  ),
+);
+await expectFail("invalid promo rejected at checkout", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", { p_payload: { ...badPayload("0550112237"), promo_code: "FROST25" } }),
+  ),
+);
+await expectFail("unexpected payload fields rejected", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", { p_payload: badPayload("0550112238", { extra: { total: 1 } }) }),
+  ),
+);
+await expectFail("oversized customer name rejected", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", { p_payload: badPayload("0550112239", { customer: { full_name: "A".repeat(200) } }) }),
+  ),
+);
+await expectFail("excessive quantity rejected", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: badPayload("0550112240", { items: [{ product_id: "30000000-0000-4000-8000-000000000001", quantity: 51 }] }),
+    }),
+  ),
+);
+await expectFail("malformed product id rejected cleanly", () =>
+  asRole("anon", null, (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: badPayload("0550112241", { items: [{ product_id: "not-a-uuid", quantity: 1 }] }),
+    }),
+  ),
+);
+
+console.log("Newsletter & reviews");
+const sub1 = await asRole("anon", null, (tx) => rpc(tx, "subscribe_newsletter", { p_email: "NEWS@Example.dz", p_locale: "en", p_source: "footer" }));
+const sub2 = await asRole("anon", null, (tx) => rpc(tx, "subscribe_newsletter", { p_email: "news@example.dz", p_locale: "fr", p_source: "checkout" }));
+check("newsletter RPC subscribes", sub1.subscribed === true && sub2.subscribed === true);
+const subCount = Number((await db.query("select count(*)::int c from public.newsletter_subscribers where lower(email)='news@example.dz'")).rows[0].c);
+check("newsletter email is case-insensitively unique", subCount === 1);
+const review = await asRole("anon", null, (tx) =>
+  rpc(tx, "submit_review", {
+    p_product_id: "30000000-0000-4000-8000-000000000001",
+    p_author_name: "Test Buyer",
+    p_rating: 5,
+    p_title: "Great",
+    p_body: "Really good machine, quiet and fast.",
+  }),
+);
+check("review submitted as pending", review.status === "pending");
+
+console.log("Staff permissions & RPCs");
+const dashSupport = await asRole("authenticated", SUPPORT_ID, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 }));
+check("support can read dashboard metrics", typeof dashSupport?.current?.revenue === "number" && Array.isArray(dashSupport?.revenue_series));
+check("dashboard series has 30 points", dashSupport.revenue_series.length === 30);
+check("top products populated", dashSupport.top_products.length > 0);
+check("recent orders populated", dashSupport.recent_orders.length > 0);
+
+await expectFail("support cannot adjust stock", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) =>
+    rpc(tx, "admin_adjust_stock", { p_product_id: "30000000-0000-4000-8000-000000000001", p_delta: 5, p_reason: "restock", p_note: "test" }),
+  ),
+);
+const adjusted = await asRole("authenticated", MANAGER_ID, (tx) =>
+  rpc(tx, "admin_adjust_stock", { p_product_id: "30000000-0000-4000-8000-000000000001", p_delta: 5, p_reason: "restock", p_note: "test" }),
+);
+check("manager can adjust stock", adjusted.stock === afterStock + 5);
+await expectFail("stock cannot go negative", () =>
+  asRole("authenticated", MANAGER_ID, (tx) =>
+    rpc(tx, "admin_adjust_stock", { p_product_id: "30000000-0000-4000-8000-000000000001", p_delta: -99999, p_reason: "damage", p_note: "test" }),
+  ),
+);
+const supportUpdate = await asRole("authenticated", SUPPORT_ID, (tx) => tx.query("update public.products set price=1 where sku='NP-1001' returning id"));
+check("support cannot update products via REST", supportUpdate.rows.length === 0);
+const managerUpdate = await asRole("authenticated", MANAGER_ID, (tx) => tx.query("update public.products set price=price where sku='NP-1001' returning id"));
+check("manager can update products", managerUpdate.rows.length === 1);
+await expectFail("managers cannot bypass order workflow via direct UPDATE", () =>
+  asRole("authenticated", MANAGER_ID, (tx) => tx.query("update public.orders set total=1 where id=$1 returning id", [placed.order_id])),
+);
+await expectFail("support cannot promote staff", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) =>
+    rpc(tx, "admin_set_staff_role", { p_profile_id: SUPPORT_ID, p_role: "admin", p_is_active: true }),
+  ),
+);
+await expectFail("admin cannot grant admin role (owner only)", () =>
+  asRole("authenticated", ADMIN_ID, (tx) =>
+    rpc(tx, "admin_set_staff_role", { p_profile_id: SUPPORT_ID, p_role: "admin", p_is_active: true }),
+  ),
+);
+await expectFail("admin cannot manage staff accounts at all (owner only)", () =>
+  asRole("authenticated", ADMIN_ID, (tx) =>
+    rpc(tx, "admin_set_staff_role", { p_profile_id: SUPPORT_ID, p_role: "manager", p_is_active: true }),
+  ),
+);
+const adminDenied = await asRole("authenticated", ADMIN_ID, async (tx) => {
+  const rows = await tx.query("select role from public.profiles where id = $1", [SUPPORT_ID]);
+  return rows.rows[0]?.role;
+});
+check("admin cannot change roles directly through profiles", adminDenied === "support");
+await expectFail("owner cannot demote self", () =>
+  asRole("authenticated", OWNER_ID, (tx) =>
+    rpc(tx, "admin_set_staff_role", { p_profile_id: OWNER_ID, p_role: "admin", p_is_active: true }),
+  ),
+);
+const promoted = await asRole("authenticated", OWNER_ID, (tx) =>
+  rpc(tx, "admin_set_staff_role", { p_profile_id: SUPPORT_ID, p_role: "manager", p_is_active: true }),
+);
+check("owner can change roles", promoted.role === "manager");
+await asRole("authenticated", OWNER_ID, (tx) =>
+  rpc(tx, "admin_set_staff_role", { p_profile_id: SUPPORT_ID, p_role: "support", p_is_active: true }),
+);
+
+console.log("Order lifecycle");
+const confirm = await asRole("authenticated", SUPPORT_ID, (tx) =>
+  rpc(tx, "admin_update_order_status", {
+    p_order_id: placed.order_id,
+    p_status: "confirmed",
+    p_note: "Confirmed",
+    p_customer_note: "We will call you before delivery.",
+  }),
+);
+check("pending -> confirmed", confirm.status === "confirmed");
+const confirmEvents = await db.query("select note, customer_note from public.order_events where order_id = $1 order by id", [placed.order_id]);
+const confirmEvent = confirmEvents.rows[confirmEvents.rows.length - 1];
+check(
+  "status change keeps internal note separate from customer note",
+  confirmEvent.note === "Confirmed" && confirmEvent.customer_note === "We will call you before delivery.",
+  JSON.stringify(confirmEvent),
+);
+const tracking = await asRole("authenticated", SUPPORT_ID, (tx) =>
+  rpc(tx, "admin_set_order_tracking", { p_order_id: placed.order_id, p_carrier: "Yalidine", p_tracking_number: "YAL-123456" }),
+);
+check("staff can set carrier and tracking number", tracking.carrier === "Yalidine" && tracking.tracking_number === "YAL-123456");
+const trackedAfter = await asRole("anon", null, (tx) =>
+  rpc(tx, "track_order", { p_order_number: placed.order_number, p_phone: "0550112233" }),
+);
+check(
+  "track_order returns carrier, tracking number and customer timeline",
+  trackedAfter.carrier === "Yalidine" &&
+    trackedAfter.tracking_number === "YAL-123456" &&
+    trackedAfter.events.some((e) => e.note === "We will call you before delivery.") &&
+    !trackedAfter.events.some((e) => e.note === "Confirmed"),
+  JSON.stringify(trackedAfter.events),
+);
+await expectFail("confirmed -> delivered skipped transition rejected", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) =>
+    rpc(tx, "admin_update_order_status", { p_order_id: placed.order_id, p_status: "delivered", p_note: "" }),
+  ),
+);
+const cancel = await asRole("authenticated", SUPPORT_ID, (tx) =>
+  rpc(tx, "admin_update_order_status", { p_order_id: placed.order_id, p_status: "cancelled", p_note: "Test cancel" }),
+);
+check("confirmed -> cancelled", cancel.status === "cancelled");
+const restored = Number((await db.query("select stock from public.products where sku='NP-1001'")).rows[0].stock);
+check("cancellation restores stock", restored === afterStock + 5 + 2);
+await expectFail("terminal order cannot reopen", () =>
+  asRole("authenticated", OWNER_ID, (tx) =>
+    rpc(tx, "admin_update_order_status", { p_order_id: placed.order_id, p_status: "pending", p_note: "" }),
+  ),
+);
+await expectFail("cancelled order cannot be marked paid", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) =>
+    rpc(tx, "admin_update_payment_status", { p_order_id: placed.order_id, p_payment_status: "paid" }),
+  ),
+);
+
+console.log(`\n${passed} passed, ${failed} failed`);
+await db.close();
+process.exit(failed ? 1 : 0);

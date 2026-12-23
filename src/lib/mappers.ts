@@ -1,0 +1,350 @@
+import type {
+  Brand,
+  BuyingGuide,
+  Category,
+  City,
+  Customer,
+  CustomerInteraction,
+  CustomerStats,
+  HeroSlide,
+  InventoryMovement,
+  LegalPage,
+  LegalPageLink,
+  Localized,
+  Order,
+  OrderEvent,
+  OrderItem,
+  Product,
+  Profile,
+  Promotion,
+  Review,
+  StoreSettings,
+  Subscriber,
+  Wilaya,
+} from "./types";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Row = Record<string, any>;
+
+const num = (value: unknown, fallback = 0): number => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+const numOrNull = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+const iso = (value: unknown): string => {
+  if (value instanceof Date) return value.toISOString();
+  return value ? String(value) : "";
+};
+const isoOrNull = (value: unknown): string | null => (value ? iso(value) : null);
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map((v) => String(v)) : [];
+const loc = (value: unknown): Localized => {
+  const v = (value && typeof value === "object" ? value : {}) as Partial<Localized>;
+  const en = v.en ?? v.fr ?? "";
+  return { fr: v.fr ?? en, en, ar: v.ar ?? en };
+};
+
+export const mapCategory = (r: Row): Category => ({
+  id: r.id,
+  slug: r.slug,
+  name: loc(r.name),
+  icon: r.icon ?? "grid",
+  imageUrl: r.image_url ?? null,
+  isFeatured: Boolean(r.is_featured),
+  sortOrder: num(r.sort_order),
+  isActive: Boolean(r.is_active),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapBrand = (r: Row): Brand => ({
+  id: r.id,
+  slug: r.slug,
+  name: r.name,
+  logoUrl: r.logo_url ?? null,
+  sortOrder: num(r.sort_order),
+  isActive: Boolean(r.is_active),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapProduct = (r: Row): Product => ({
+  id: r.id,
+  sku: r.sku,
+  slug: r.slug,
+  name: r.name,
+  brandId: r.brand_id,
+  categoryId: r.category_id,
+  shortDescription: loc(r.short_description),
+  description: loc(r.description),
+  specs: strings(r.specs),
+  price: num(r.price),
+  compareAtPrice: numOrNull(r.compare_at_price),
+  costPrice: num(r.cost_price),
+  stock: num(r.stock),
+  lowStockThreshold: num(r.low_stock_threshold, 5),
+  imageUrl: r.image_url ?? null,
+  gallery: strings(r.gallery),
+  useCases: strings(r.use_cases) as Product["useCases"],
+  status: r.status,
+  isFeatured: Boolean(r.is_featured),
+  isNew: Boolean(r.is_new),
+  warrantyMonths: num(r.warranty_months, 12),
+  weightGrams: numOrNull(r.weight_grams),
+  sortOrder: num(r.sort_order),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapReview = (r: Row): Review => ({
+  id: r.id,
+  productId: r.product_id,
+  authorName: r.author_name,
+  rating: num(r.rating, 5),
+  title: r.title ?? "",
+  body: r.body,
+  status: r.status,
+  isVerified: Boolean(r.is_verified),
+  createdAt: iso(r.created_at),
+  moderatedAt: isoOrNull(r.moderated_at),
+  moderatedBy: r.moderated_by ?? null,
+});
+
+export const mapWilaya = (r: Row): Wilaya => ({
+  code: r.code,
+  nameFr: r.name_fr,
+  nameEn: r.name_en ?? r.name_fr,
+  nameAr: r.name_ar,
+  homeFee: num(r.home_fee),
+  relayFee: numOrNull(r.relay_fee),
+  relayAvailable: Boolean(r.relay_available),
+  deliveryDaysMin: num(r.delivery_days_min),
+  deliveryDaysMax: num(r.delivery_days_max),
+  isActive: Boolean(r.is_active),
+  sortOrder: num(r.sort_order),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapCity = (r: Row): City => ({
+  id: num(r.id),
+  wilayaCode: r.wilaya_code,
+  nameFr: r.name_fr,
+  nameEn: r.name_en ?? r.name_fr,
+  nameAr: r.name_ar,
+  sortOrder: num(r.sort_order),
+});
+
+export const mapHeroSlide = (r: Row): HeroSlide => ({
+  id: r.id,
+  productId: r.product_id,
+  eyebrow: r.eyebrow ?? "",
+  theme: r.theme ?? "pink",
+  imageUrl: r.image_url ?? null,
+  badge: r.badge ? loc(r.badge) : null,
+  sortOrder: num(r.sort_order),
+  isActive: Boolean(r.is_active),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapSettings = (r: Row): StoreSettings => ({
+  id: num(r.id, 1),
+  storeName: r.store_name || "NEFPIXEL",
+  logoUrl: r.logo_url || null,
+  tagline: loc(r.tagline),
+  contactEmail: r.contact_email ?? "",
+  contactPhone: r.contact_phone ?? "",
+  whatsapp: r.whatsapp ?? "",
+  instagram: r.instagram ?? "",
+  facebook: r.facebook ?? "",
+  currency: r.currency ?? "DZD",
+  freeShippingThreshold: num(r.free_shipping_threshold),
+  codEnabled: Boolean(r.cod_enabled),
+  cibEnabled: Boolean(r.cib_enabled),
+  edahabiaEnabled: Boolean(r.edahabia_enabled),
+  bankTransferEnabled: Boolean(r.bank_transfer_enabled),
+  announcement: loc(r.announcement),
+  announcementActive: Boolean(r.announcement_active),
+  legalName: r.legal_name ?? "",
+  legalEmail: r.legal_email ?? "",
+  legalPhone: r.legal_phone ?? "",
+  address: r.address ?? "",
+  rcNumber: r.rc_number ?? "",
+  nifNumber: r.nif_number ?? "",
+  aiNumber: r.ai_number ?? "",
+  supportHours: r.support_hours ?? "",
+  defaultLang: ["fr", "en", "ar"].includes(r.default_lang) ? r.default_lang : "en",
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapLegalPage = (r: Row): LegalPage => ({
+  slug: r.slug,
+  title: loc(r.title),
+  summary: loc(r.summary),
+  body: loc(r.body),
+  sortOrder: num(r.sort_order),
+  isActive: Boolean(r.is_active),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapLegalPageLink = (r: Row): LegalPageLink => ({
+  slug: r.slug,
+  title: loc(r.title),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapBuyingGuide = (r: Row): BuyingGuide => ({
+  id: r.id,
+  title: loc(r.title),
+  body: loc(r.body),
+  categoryId: r.category_id ?? null,
+  sortOrder: num(r.sort_order),
+  isActive: Boolean(r.is_active),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapPromotion = (r: Row): Promotion => ({
+  id: r.id,
+  code: r.code,
+  name: r.name,
+  description: r.description ?? "",
+  discountType: r.discount_type,
+  discountValue: num(r.discount_value),
+  minOrderTotal: num(r.min_order_total),
+  maxUses: numOrNull(r.max_uses),
+  usedCount: num(r.used_count),
+  startsAt: iso(r.starts_at),
+  endsAt: isoOrNull(r.ends_at),
+  scope: r.scope,
+  categoryId: r.category_id ?? null,
+  productId: r.product_id ?? null,
+  status: r.status,
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapCustomer = (r: Row): Customer => ({
+  id: r.id,
+  fullName: r.full_name,
+  phone: r.phone,
+  email: r.email ?? null,
+  wilayaCode: r.wilaya_code ?? null,
+  cityId: numOrNull(r.city_id),
+  cityName: r.city_name ?? null,
+  address: r.address ?? null,
+  status: r.status,
+  tags: strings(r.tags),
+  notes: r.notes ?? "",
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapCustomerStats = (r: Row): CustomerStats => ({
+  customerId: r.customer_id,
+  ordersCount: num(r.orders_count),
+  totalSpent: num(r.total_spent),
+  lastOrderAt: isoOrNull(r.last_order_at),
+  firstOrderAt: isoOrNull(r.first_order_at),
+  openOrders: num(r.open_orders),
+});
+
+export const mapInteraction = (r: Row): CustomerInteraction => ({
+  id: num(r.id),
+  customerId: r.customer_id,
+  type: r.type,
+  subject: r.subject ?? "",
+  body: r.body,
+  createdBy: r.created_by ?? null,
+  createdAt: iso(r.created_at),
+});
+
+export const mapOrder = (r: Row): Order => ({
+  id: r.id,
+  orderNumber: r.order_number,
+  customerId: r.customer_id ?? null,
+  customerName: r.customer_name,
+  customerPhone: r.customer_phone,
+  customerEmail: r.customer_email ?? null,
+  wilayaCode: r.wilaya_code,
+  wilayaName: r.wilaya_name,
+  cityId: numOrNull(r.city_id),
+  cityName: r.city_name,
+  address: r.address ?? "",
+  deliveryMethod: r.delivery_method,
+  deliveryFee: num(r.delivery_fee),
+  subtotal: num(r.subtotal),
+  discountTotal: num(r.discount_total),
+  total: num(r.total),
+  promoCode: r.promo_code ?? null,
+  promotionId: r.promotion_id ?? null,
+  status: r.status,
+  paymentMethod: r.payment_method,
+  paymentStatus: r.payment_status,
+  notes: r.notes ?? "",
+  source: r.source ?? "storefront",
+  carrier: r.carrier ?? "",
+  trackingNumber: r.tracking_number ?? "",
+  shippedAt: isoOrNull(r.shipped_at),
+  deliveredAt: isoOrNull(r.delivered_at),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapOrderItem = (r: Row): OrderItem => ({
+  id: num(r.id),
+  orderId: r.order_id,
+  productId: r.product_id ?? null,
+  productName: r.product_name,
+  productSku: r.product_sku ?? "",
+  productBrand: r.product_brand ?? "",
+  imageUrl: r.image_url ?? null,
+  unitPrice: num(r.unit_price),
+  quantity: num(r.quantity),
+  lineTotal: num(r.line_total),
+  specs: strings(r.specs),
+});
+
+export const mapOrderEvent = (r: Row): OrderEvent => ({
+  id: num(r.id),
+  orderId: r.order_id,
+  status: r.status ?? null,
+  note: r.note ?? "",
+  customerNote: r.customer_note ?? "",
+  createdBy: r.created_by ?? null,
+  createdAt: iso(r.created_at),
+});
+
+export const mapMovement = (r: Row): InventoryMovement => ({
+  id: num(r.id),
+  productId: r.product_id,
+  delta: num(r.delta),
+  reason: r.reason,
+  note: r.note ?? "",
+  orderId: r.order_id ?? null,
+  createdBy: r.created_by ?? null,
+  createdAt: iso(r.created_at),
+});
+
+export const mapProfile = (r: Row): Profile => ({
+  id: r.id,
+  email: r.email ?? "",
+  fullName: r.full_name ?? "",
+  role: r.role,
+  isActive: Boolean(r.is_active),
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+export const mapSubscriber = (r: Row): Subscriber => ({
+  id: r.id,
+  email: r.email,
+  locale: r.locale,
+  source: r.source,
+  status: r.status,
+  createdAt: iso(r.created_at),
+  unsubscribedAt: isoOrNull(r.unsubscribed_at),
+});

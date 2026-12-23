@@ -1,0 +1,483 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ArrowRight,
+  Check,
+  Clock3,
+  Copy,
+  MapPin,
+  PackageSearch,
+  Phone,
+  ShieldCheck,
+  Truck,
+} from "lucide-react";
+import { useStorefront } from "./StorefrontContext";
+import { ORDER_STEPS, paymentLabel, statusLabel } from "./orderStatus";
+import { trackOrder } from "../../lib/storefrontApi";
+import { errorMessage } from "../../lib/supabase";
+import { formatDate, formatDateTime, localized } from "../../lib/format";
+import { normalizeAlgerianPhone, safeImageUrl, safeMailto, safeTelHref, safeWhatsAppUrl } from "../../lib/security";
+import type { OrderStatus, TrackedOrder } from "../../lib/types";
+import { useToast } from "../../components/Toast";
+
+const LAST_ORDER_KEY = "np-last-order";
+const ORDER_NUMBER_RE = /^NP-[0-9]{4}-[A-Z0-9]{5,10}$/;
+const REFRESH_MS = 35_000;
+
+function readLastOrder(): { orderNumber: string; phone: string } | null {
+  try {
+    const raw = localStorage.getItem(LAST_ORDER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { orderNumber?: unknown; phone?: unknown };
+    const orderNumber = String(parsed.orderNumber ?? "").toUpperCase();
+    const phone = String(parsed.phone ?? "");
+    return orderNumber && phone ? { orderNumber, phone } : null;
+  } catch {
+    return null;
+  }
+}
+
+function addDays(value: string | null | undefined, days: number): Date | null {
+  if (!value) return null;
+  const base = new Date(value);
+  if (Number.isNaN(base.getTime())) return null;
+  const next = new Date(base);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+export default function TrackPage() {
+  const ctx = useStorefront();
+  const { t, langKey, money, settings } = ctx;
+  const toast = useToast();
+  const remembered = useMemo(readLastOrder, []);
+  const [orderNumber, setOrderNumber] = useState(remembered?.orderNumber ?? "");
+  const [phone, setPhone] = useState(remembered?.phone ?? "");
+  const [formError, setFormError] = useState("");
+  const [submitted, setSubmitted] = useState<{ number: string; phone: string } | null>(
+    remembered ? { number: remembered.orderNumber, phone: remembered.phone } : null,
+  );
+  const [copied, setCopied] = useState(false);
+
+  const query = useQuery<TrackedOrder | null>({
+    queryKey: ["track", submitted?.number, submitted?.phone],
+    queryFn: () => trackOrder(submitted!.number, submitted!.phone),
+    enabled: Boolean(submitted),
+    retry: false,
+    refetchInterval: submitted ? REFRESH_MS : false,
+    refetchOnWindowFocus: true,
+  });
+
+  const tracked = query.data ?? null;
+  const notFound = query.isSuccess && tracked === null;
+
+  useEffect(() => {
+    document.title = `${t("Suivre ma commande", "Track your order", "تتبع طلبك")} · ${settings.storeName}`;
+  }, [t, settings.storeName]);
+
+  // Sync the URL so a tracking view can be shared or refreshed.
+  useEffect(() => {
+    if (!submitted) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("order", submitted.number);
+    window.history.replaceState(null, "", url.toString());
+  }, [submitted]);
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setFormError("");
+    const cleanNumber = orderNumber.trim().toUpperCase();
+    const cleanPhone = normalizeAlgerianPhone(phone);
+    if (!ORDER_NUMBER_RE.test(cleanNumber)) {
+      setFormError(t("Numéro de commande invalide (ex. NP-2612-7F3A9C2B1D).", "Enter a valid order number (e.g. NP-2612-7F3A9C2B1D).", "رقم طلب غير صالح (مثال: NP-2612-7F3A9C2B1D)."));
+      return;
+    }
+    if (!cleanPhone) {
+      setFormError(t("Numéro de téléphone invalide. Exemple : 0550 12 34 56.", "Enter a valid Algerian mobile number (e.g. 0550 12 34 56).", "رقم هاتف غير صالح. مثال: 0550 12 34 56."));
+      return;
+    }
+    setOrderNumber(cleanNumber);
+    setPhone(cleanPhone);
+    if (submitted && submitted.number === cleanNumber && submitted.phone === cleanPhone) {
+      void query.refetch();
+    } else {
+      setSubmitted({ number: cleanNumber, phone: cleanPhone });
+    }
+  }
+
+  const copyTracking = useCallback(async () => {
+    if (!tracked?.trackingNumber) return;
+    try {
+      await navigator.clipboard.writeText(tracked.trackingNumber);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.push(tracked.trackingNumber, "info");
+    }
+  }, [tracked?.trackingNumber, toast]);
+
+  const contacts = [
+    safeTelHref(settings.contactPhone) && {
+      icon: Phone,
+      label: settings.contactPhone,
+      href: safeTelHref(settings.contactPhone)!,
+    },
+    safeWhatsAppUrl(settings.whatsapp) && {
+      icon: Phone,
+      label: "WhatsApp",
+      href: safeWhatsAppUrl(settings.whatsapp)!,
+    },
+    safeMailto(settings.contactEmail) && {
+      icon: ArrowRight,
+      label: settings.contactEmail,
+      href: safeMailto(settings.contactEmail)!,
+    },
+  ].filter(Boolean) as { icon: typeof Phone; label: string; href: string }[];
+
+  return (
+    <main className="shell track-page">
+      <header className="track-head">
+        <span className="eyebrow-text">{t("Suivi de commande", "Order tracking", "تتبع الطلب")}</span>
+        <h1>{t("Suivre ma commande", "Track your order", "تتبع طلبك")}</h1>
+        <p>
+          {t(
+            "Entrez votre numéro de commande et le téléphone utilisé lors de l’achat. Aucun compte n’est nécessaire.",
+            "Enter your order number and the phone number used at checkout. No account needed.",
+            "أدخل رقم الطلب ورقم الهاتف المستخدم عند الشراء. لا حاجة إلى حساب.",
+          )}
+        </p>
+      </header>
+
+      <form className="track-search soft" onSubmit={submit} noValidate>
+        <label>
+          {t("Numéro de commande", "Order number", "رقم الطلب")}
+          <input
+            value={orderNumber}
+            onChange={(e) => {
+              setOrderNumber(e.target.value.toUpperCase().slice(0, 32));
+              setFormError("");
+            }}
+            placeholder="NP-2612-7F3A9C2B1D"
+            dir="ltr"
+            maxLength={32}
+            autoComplete="off"
+            spellCheck={false}
+            inputMode="text"
+            required
+          />
+        </label>
+        <label>
+          {t("Téléphone", "Phone", "الهاتف")}
+          <input
+            value={phone}
+            onChange={(e) => {
+              setPhone(e.target.value);
+              setFormError("");
+            }}
+            placeholder="0550 12 34 56"
+            dir="ltr"
+            inputMode="tel"
+            autoComplete="tel"
+            maxLength={20}
+            required
+          />
+        </label>
+        <button type="submit" className="cta" disabled={query.isFetching && !tracked} aria-busy={query.isFetching}>
+          <PackageSearch />
+          {query.isFetching && !tracked
+            ? t("Recherche…", "Checking…", "جارٍ البحث…")
+            : t("Suivre ma commande", "Track order", "تتبع الطلب")}
+        </button>
+      </form>
+
+      {formError && (
+        <p className="form-error track-error" role="alert">
+          {formError}
+        </p>
+      )}
+
+      {notFound && (
+        <div className="track-empty soft" role="alert">
+          <PackageSearch />
+          <div>
+            <b>{t("Aucune commande trouvée", "No order found", "لم يتم العثور على الطلب")}</b>
+            <p>
+              {t(
+                "Vérifiez le numéro de commande et le téléphone utilisés lors de la commande. Les deux doivent correspondre.",
+                "Check the order number and phone number used at checkout. Both must match the order.",
+                "تحقق من رقم الطلب ورقم الهاتف المستخدمين عند الطلب. يجب أن يتطابقا مع الطلب.",
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {query.isError && !tracked && (
+        <p className="form-error track-error" role="alert">
+          {errorMessage(query.error)}
+        </p>
+      )}
+
+      {tracked && (
+        <TrackResult
+          tracked={tracked}
+          copied={copied}
+          onCopy={copyTracking}
+          refreshing={query.isFetching}
+          contacts={contacts}
+          t={t}
+          langKey={langKey}
+          money={money}
+        />
+      )}
+
+      <p className="track-foot">
+        <ShieldCheck />
+        {t(
+          "Par sécurité, le suivi n’affiche ni votre adresse complète ni vos notes internes. Le statut se met à jour automatiquement.",
+          "For your privacy, tracking never shows your full address or internal notes. The status refreshes automatically.",
+          "لحمايتك، لا يعرض التتبع عنوانك الكامل ولا ملاحظاتنا الداخلية. يتم تحديث الحالة تلقائيا.",
+        )}
+      </p>
+
+      <Link to="/" className="link track-back">
+        {t("Retour à la boutique", "Back to the store", "العودة إلى المتجر")}
+        <ArrowRight className="dir" />
+      </Link>
+    </main>
+  );
+}
+
+function TrackResult({
+  tracked,
+  copied,
+  onCopy,
+  refreshing,
+  contacts,
+  t,
+  langKey,
+  money,
+}: {
+  tracked: TrackedOrder;
+  copied: boolean;
+  onCopy: () => void;
+  refreshing: boolean;
+  contacts: { icon: typeof Phone; label: string; href: string }[];
+  t: (fr: string, en: string, ar: string) => string;
+  langKey: "fr" | "en" | "ar";
+  money: (n: number) => string;
+}) {
+  const terminal = tracked.status === "cancelled" || tracked.status === "returned";
+  const currentStep = ORDER_STEPS.indexOf(tracked.status);
+  const stepDate = (status: OrderStatus) => tracked.events.find((e) => e.status === status)?.created_at ?? null;
+
+  let etaFrom: Date | null = null;
+  let etaTo: Date | null = null;
+  if (tracked.status === "delivered" && tracked.deliveredAt) {
+    etaFrom = new Date(tracked.deliveredAt);
+    etaTo = etaFrom;
+  } else if (!terminal) {
+    const base = tracked.status === "shipped" && tracked.shippedAt ? tracked.shippedAt : tracked.createdAt;
+    etaFrom = addDays(base, tracked.deliveryDaysMin);
+    etaTo = addDays(base, tracked.deliveryDaysMax);
+  }
+
+  return (
+    <section className="track-result-page" aria-live="polite">
+      <div className="track-card">
+        <div className="spread wrap track-card-head">
+          <div>
+            <small>{t("Commande", "Order", "الطلب")}</small>
+            <h2 dir="ltr">{tracked.orderNumber}</h2>
+            <p className="track-placed">
+              {t("Passée le", "Placed on", "تم الطلب في")} {formatDateTime(tracked.createdAt, langKey)}
+              {refreshing && <span className="track-refreshing"> · {t("Actualisation…", "Refreshing…", "جارٍ التحديث…")}</span>}
+            </p>
+          </div>
+          <span className={`status-pill status-${tracked.status}`}>{statusLabel(tracked.status, t)}</span>
+        </div>
+
+        {terminal ? (
+          <div className={`track-terminal track-terminal-${tracked.status}`}>
+            <b>
+              {tracked.status === "cancelled"
+                ? t("Cette commande a été annulée.", "This order was cancelled.", "تم إلغاء هذا الطلب.")
+                : t("Cette commande a été retournée.", "This order was returned.", "تم إرجاع هذا الطلب.")}
+            </b>
+            <p>
+              {t(
+                "Contactez notre équipe si vous avez une question sur ce statut.",
+                "Contact our team if you have a question about this status.",
+                "تواصل مع فريقنا إذا كان لديك سؤال حول هذه الحالة.",
+              )}
+            </p>
+          </div>
+        ) : (
+          <ol className="track-steps" aria-label={t("Progression", "Progress", "التقدم")}>
+            {ORDER_STEPS.map((step, index) => {
+              const state = index < currentStep ? "done" : index === currentStep ? "current" : "todo";
+              const when = stepDate(step);
+              return (
+                <li key={step} className={`track-step ${state}`} aria-current={state === "current" ? "step" : undefined}>
+                  <span className="track-step-dot">{state === "done" ? <Check /> : index + 1}</span>
+                  <b>{statusLabel(step, t)}</b>
+                  <small>{when ? formatDate(when, langKey, { day: "numeric", month: "short" }) : "—"}</small>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        <div className="track-info-grid">
+          <div className="soft track-info">
+            <span className="track-info-icon">
+              <MapPin />
+            </span>
+            <small>{t("Livraison", "Delivery", "التوصيل")}</small>
+            <b>
+              {tracked.wilayaName} · {tracked.cityName}
+            </b>
+            <span>
+              {tracked.deliveryMethod === "relay"
+                ? t("Point relais", "Relay office", "نقطة استلام")
+                : t("À domicile", "Home delivery", "توصيل إلى المنزل")}
+            </span>
+          </div>
+          <div className="soft track-info">
+            <span className="track-info-icon">
+              <Clock3 />
+            </span>
+            <small>
+              {tracked.status === "delivered"
+                ? t("Livrée le", "Delivered on", "تم التوصيل في")
+                : t("Livraison estimée", "Estimated delivery", "التوصيل المتوقع")}
+            </small>
+            <b>
+              {etaFrom && etaTo
+                ? etaFrom.toDateString() === etaTo.toDateString()
+                  ? formatDate(etaFrom, langKey)
+                  : `${formatDate(etaFrom, langKey, { day: "numeric", month: "short" })} – ${formatDate(etaTo, langKey)}`
+                : "—"}
+            </b>
+            <span>
+              {tracked.deliveryDaysMin}–{tracked.deliveryDaysMax} {t("jours ouvrables", "working days", "أيام عمل")}
+            </span>
+          </div>
+          <div className="soft track-info">
+            <span className="track-info-icon">
+              <Truck />
+            </span>
+            <small>{t("Transporteur", "Carrier", "شركة التوصيل")}</small>
+            <b>{tracked.carrier || t("En attente d’expédition", "Not shipped yet", "لم يُرسل بعد")}</b>
+            {tracked.trackingNumber ? (
+              <button type="button" className="track-copy" onClick={onCopy}>
+                <span dir="ltr">{tracked.trackingNumber}</span>
+                {copied ? <Check /> : <Copy />}
+              </button>
+            ) : (
+              <span>
+                {t(
+                  "Le numéro de suivi apparaîtra ici après l’expédition.",
+                  "The tracking number will appear here once shipped.",
+                  "سيظهر رقم التتبع هنا بعد الإرسال.",
+                )}
+              </span>
+            )}
+          </div>
+          <div className="soft track-info">
+            <span className="track-info-icon">
+              <ShieldCheck />
+            </span>
+            <small>{t("Paiement", "Payment", "الدفع")}</small>
+            <b>{paymentLabel(tracked.paymentStatus, t)}</b>
+            <span>
+              {tracked.paymentMethod === "cod"
+                ? t("À la livraison", "Cash on delivery", "عند الاستلام")
+                : tracked.paymentMethod === "cib"
+                  ? "CIB"
+                  : tracked.paymentMethod === "edahabia"
+                    ? "Edahabia"
+                    : t("Virement bancaire", "Bank transfer", "تحويل بنكي")}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="track-columns">
+        <div className="track-card">
+          <h3>{t("Articles", "Items", "المنتجات")}</h3>
+          <div className="track-items">
+            {tracked.items.map((item, index) => {
+              const image = safeImageUrl(item.image_url);
+              return (
+                <div className="track-line" key={`${item.product_name}-${index}`}>
+                  <span className="track-thumb">{image ? <img src={image} alt="" /> : <PackageSearch />}</span>
+                  <div>
+                    <b>{item.product_name}</b>
+                    <small>
+                      {item.product_brand} · {item.quantity} × {money(item.unit_price)}
+                    </small>
+                  </div>
+                  <strong>{money(item.line_total)}</strong>
+                </div>
+              );
+            })}
+          </div>
+          <div className="track-totals">
+            <div>
+              <span>{t("Sous-total", "Subtotal", "المجموع الجزئي")}</span>
+              <b>{money(tracked.subtotal)}</b>
+            </div>
+            {tracked.discountTotal > 0 && (
+              <div className="discount-row">
+                <span>
+                  {t("Remise", "Discount", "الخصم")}
+                  {tracked.promoCode ? ` (${tracked.promoCode})` : ""}
+                </span>
+                <b>−{money(tracked.discountTotal)}</b>
+              </div>
+            )}
+            <div>
+              <span>{t("Livraison", "Delivery", "التوصيل")}</span>
+              <b>{tracked.deliveryFee === 0 ? t("Offerte", "Free", "مجاني") : money(tracked.deliveryFee)}</b>
+            </div>
+            <div className="total-row">
+              <strong>{t("Total", "Total", "المجموع")}</strong>
+              <strong>{money(tracked.total)}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="track-card">
+          <h3>{t("Historique", "Timeline", "سجل الطلب")}</h3>
+          <ol className="timeline">
+            {[...tracked.events].reverse().map((event, index) => (
+              <li key={`${event.created_at}-${index}`}>
+                <i />
+                <div>
+                  <b>{event.status ? statusLabel(event.status, t) : t("Mise à jour", "Update", "تحديث")}</b>
+                  {event.note && <p>{localized({ en: event.note, fr: event.note, ar: event.note }, langKey)}</p>}
+                  <small>{formatDateTime(event.created_at, langKey)}</small>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {contacts.length > 0 && (
+            <div className="track-help">
+              <b>{t("Besoin d’aide ?", "Need help?", "تحتاج مساعدة؟")}</b>
+              <div className="row wrap">
+                {contacts.map((contact) => (
+                  <a className="chip" key={contact.href} href={contact.href} target="_blank" rel="noreferrer">
+                    <contact.icon />
+                    {contact.label}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

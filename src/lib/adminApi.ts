@@ -1,0 +1,879 @@
+import { fetchAllRows, requireSupabase, unwrap } from "./supabase";
+import { safeImageUrl } from "./security";
+import {
+  mapBrand,
+  mapBuyingGuide,
+  mapCategory,
+  mapCity,
+  mapCustomer,
+  mapCustomerStats,
+  mapHeroSlide,
+  mapInteraction,
+  mapLegalPage,
+  mapMovement,
+  mapOrder,
+  mapOrderEvent,
+  mapOrderItem,
+  mapProduct,
+  mapProfile,
+  mapPromotion,
+  mapReview,
+  mapSettings,
+  mapSubscriber,
+  mapWilaya,
+} from "./mappers";
+import type {
+  Brand,
+  BuyingGuide,
+  Category,
+  City,
+  Customer,
+  CustomerInteraction,
+  CustomerStats,
+  CustomerStatus,
+  DashboardMetrics,
+  DiscountType,
+  HeroSlide,
+  InteractionType,
+  InventoryMovement,
+  LegalPage,
+  Localized,
+  MovementReason,
+  Order,
+  OrderEvent,
+  OrderItem,
+  OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
+  Product,
+  ProductStatus,
+  Profile,
+  Promotion,
+  PromotionScope,
+  PromotionStatus,
+  Review,
+  ReviewStatus,
+  StaffAccount,
+  StaffCreateInput,
+  StaffRole,
+  StaffUpdateInput,
+  StoreSettings,
+  Subscriber,
+  SubscriberStatus,
+  UseCase,
+  Wilaya,
+} from "./types";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export async function fetchDashboardMetrics(days: number): Promise<DashboardMetrics> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.rpc("get_dashboard_metrics", { p_days: days });
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as Record<string, any>;
+  return {
+    rangeDays: Number(r.range_days),
+    from: r.from,
+    to: r.to,
+    current: {
+      revenue: Number(r.current?.revenue ?? 0),
+      orders: Number(r.current?.orders ?? 0),
+      netOrders: Number(r.current?.net_orders ?? 0),
+      newCustomers: Number(r.current?.new_customers ?? 0),
+    },
+    previous: {
+      revenue: Number(r.previous?.revenue ?? 0),
+      orders: Number(r.previous?.orders ?? 0),
+      netOrders: Number(r.previous?.net_orders ?? 0),
+      newCustomers: Number(r.previous?.new_customers ?? 0),
+    },
+    openOrders: Number(r.open_orders ?? 0),
+    pendingOrders: Number(r.pending_orders ?? 0),
+    lowStockCount: Number(r.low_stock_count ?? 0),
+    activeProducts: Number(r.active_products ?? 0),
+    customersTotal: Number(r.customers_total ?? 0),
+    unpaidTotal: Number(r.unpaid_total ?? 0),
+    avgRating: Number(r.avg_rating ?? 0),
+    pendingReviews: Number(r.pending_reviews ?? 0),
+    subscribers: Number(r.subscribers ?? 0),
+    revenueSeries: (r.revenue_series ?? []).map((x: any) => ({
+      date: x.date,
+      revenue: Number(x.revenue ?? 0),
+      orders: Number(x.orders ?? 0),
+    })),
+    customerSeries: (r.customer_series ?? []).map((x: any) => ({
+      date: x.date,
+      customers: Number(x.customers ?? 0),
+    })),
+    ordersByStatus: r.orders_by_status ?? {},
+    topProducts: (r.top_products ?? []).map((x: any) => ({
+      product_name: x.product_name,
+      product_brand: x.product_brand,
+      units: Number(x.units ?? 0),
+      revenue: Number(x.revenue ?? 0),
+    })),
+    topCustomers: (r.top_customers ?? []).map((x: any) => ({
+      id: x.id,
+      full_name: x.full_name,
+      phone: x.phone,
+      orders: Number(x.orders ?? 0),
+      revenue: Number(x.revenue ?? 0),
+    })),
+    revenueByWilaya: (r.revenue_by_wilaya ?? []).map((x: any) => ({
+      wilaya_name: x.wilaya_name,
+      revenue: Number(x.revenue ?? 0),
+      orders: Number(x.orders ?? 0),
+    })),
+    lowStock: (r.low_stock ?? []).map((x: any) => ({
+      id: x.id,
+      name: x.name,
+      sku: x.sku,
+      stock: Number(x.stock ?? 0),
+      low_stock_threshold: Number(x.low_stock_threshold ?? 0),
+    })),
+    recentOrders: (r.recent_orders ?? []).map((x: any) => ({
+      id: x.id,
+      order_number: x.order_number,
+      customer_name: x.customer_name,
+      total: Number(x.total ?? 0),
+      status: x.status,
+      payment_status: x.payment_status,
+      created_at: x.created_at,
+    })),
+  };
+}
+
+export const fetchAllProducts = (): Promise<Product[]> =>
+  fetchAllRows<Record<string, unknown>>("products", (q) =>
+    q.select("*").order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapProduct));
+
+export const fetchAllCategories = (): Promise<Category[]> =>
+  fetchAllRows<Record<string, unknown>>("categories", (q) =>
+    q.select("*").order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapCategory));
+
+export const fetchAllBrands = (): Promise<Brand[]> =>
+  fetchAllRows<Record<string, unknown>>("brands", (q) =>
+    q.select("*").order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapBrand));
+
+export const fetchAllOrders = (): Promise<Order[]> =>
+  fetchAllRows<Record<string, unknown>>("orders", (q) =>
+    q.select("*").order("created_at", { ascending: false }),
+  ).then((rows) => rows.map(mapOrder));
+
+export const fetchAllOrderItems = (): Promise<OrderItem[]> =>
+  fetchAllRows<Record<string, unknown>>("order_items", (q) =>
+    q.select("*").order("id", { ascending: true }),
+  ).then((rows) => rows.map(mapOrderItem));
+
+export async function fetchOrderDetails(orderId: string): Promise<{ items: OrderItem[]; events: OrderEvent[] }> {
+  const sb = requireSupabase();
+  const [itemsRes, eventsRes] = await Promise.all([
+    sb.from("order_items").select("*").eq("order_id", orderId).order("id", { ascending: true }),
+    sb.from("order_events").select("*").eq("order_id", orderId).order("created_at", { ascending: true }),
+  ]);
+  return {
+    items: unwrap(itemsRes).map(mapOrderItem),
+    events: unwrap(eventsRes).map(mapOrderEvent),
+  };
+}
+
+export const fetchAllCustomers = (): Promise<Customer[]> =>
+  fetchAllRows<Record<string, unknown>>("customers", (q) =>
+    q.select("*").order("created_at", { ascending: false }),
+  ).then((rows) => rows.map(mapCustomer));
+
+export const fetchCustomerStats = (): Promise<CustomerStats[]> =>
+  fetchAllRows<Record<string, unknown>>("customer_stats", (q) => q.select("*")).then((rows) =>
+    rows.map(mapCustomerStats),
+  );
+
+export async function fetchInteractions(customerId: string): Promise<CustomerInteraction[]> {
+  const sb = requireSupabase();
+  const res = await sb
+    .from("customer_interactions")
+    .select("*")
+    .eq("customer_id", customerId)
+    .order("created_at", { ascending: false });
+  return unwrap(res).map(mapInteraction);
+}
+
+export const fetchAllWilayas = (): Promise<Wilaya[]> =>
+  fetchAllRows<Record<string, unknown>>("wilayas", (q) =>
+    q.select("*").order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapWilaya));
+
+export const fetchAllCities = (): Promise<City[]> =>
+  fetchAllRows<Record<string, unknown>>("cities", (q) =>
+    q.select("*").order("wilaya_code", { ascending: true }).order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapCity));
+
+export const fetchAllPromotions = (): Promise<Promotion[]> =>
+  fetchAllRows<Record<string, unknown>>("promotions", (q) =>
+    q.select("*").order("created_at", { ascending: false }),
+  ).then((rows) => rows.map(mapPromotion));
+
+export const fetchAllReviews = (): Promise<Review[]> =>
+  fetchAllRows<Record<string, unknown>>("product_reviews", (q) =>
+    q.select("*").order("created_at", { ascending: false }),
+  ).then((rows) => rows.map(mapReview));
+
+export const fetchAllSubscribers = (): Promise<Subscriber[]> =>
+  fetchAllRows<Record<string, unknown>>("newsletter_subscribers", (q) =>
+    q.select("*").order("created_at", { ascending: false }),
+  ).then((rows) => rows.map(mapSubscriber));
+
+export const fetchMovements = (): Promise<InventoryMovement[]> =>
+  fetchAllRows<Record<string, unknown>>("inventory_movements", (q) =>
+    q.select("*").order("created_at", { ascending: false }),
+  ).then((rows) => rows.map(mapMovement));
+
+export const fetchAllProfiles = (): Promise<Profile[]> =>
+  fetchAllRows<Record<string, unknown>>("profiles", (q) =>
+    q.select("*").order("created_at", { ascending: true }),
+  ).then((rows) => rows.map(mapProfile));
+
+export const fetchAllHeroSlides = (): Promise<HeroSlide[]> =>
+  fetchAllRows<Record<string, unknown>>("hero_slides", (q) =>
+    q.select("*").order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapHeroSlide));
+
+export async function fetchAdminSettings(): Promise<StoreSettings> {
+  const res = await requireSupabase().from("store_settings").select("*").eq("id", 1).limit(1);
+  const row = unwrap(res)?.[0];
+  if (!row) throw new Error("Store settings not found");
+  return mapSettings(row);
+}
+
+// ---------------------------------------------------------------------------
+// RPC mutations
+// ---------------------------------------------------------------------------
+export async function updateOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+  note: string,
+  customerNote = "",
+): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.rpc("admin_update_order_status", {
+    p_order_id: orderId,
+    p_status: status,
+    p_note: note,
+    p_customer_note: customerNote,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function updateOrderTracking(orderId: string, carrier: string, trackingNumber: string): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.rpc("admin_set_order_tracking", {
+    p_order_id: orderId,
+    p_carrier: carrier,
+    p_tracking_number: trackingNumber,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function updatePaymentStatus(orderId: string, status: PaymentStatus): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.rpc("admin_update_payment_status", {
+    p_order_id: orderId,
+    p_payment_status: status,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function adjustStock(
+  productId: string,
+  delta: number,
+  reason: MovementReason,
+  note: string,
+): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.rpc("admin_adjust_stock", {
+    p_product_id: productId,
+    p_delta: delta,
+    p_reason: reason,
+    p_note: note,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function setStaffRole(profileId: string, role: StaffRole, isActive: boolean): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.rpc("admin_set_staff_role", {
+    p_profile_id: profileId,
+    p_role: role,
+    p_is_active: isActive,
+  });
+  if (error) throw new Error(error.message);
+}
+
+// ---------------------------------------------------------------------------
+// Direct table mutations (protected by staff/manager RLS)
+// ---------------------------------------------------------------------------
+export interface ProductInput {
+  sku: string;
+  slug: string;
+  name: string;
+  brandId: string;
+  categoryId: string;
+  shortDescription: Localized;
+  description: Localized;
+  specs: string[];
+  price: number;
+  compareAtPrice: number | null;
+  costPrice: number;
+  stock: number;
+  lowStockThreshold: number;
+  imageUrl: string | null;
+  gallery: string[];
+  useCases: UseCase[];
+  status: ProductStatus;
+  isFeatured: boolean;
+  isNew: boolean;
+  warrantyMonths: number;
+  sortOrder: number;
+}
+
+function imageUrlOrNull(value: string | null | undefined, label: string): string | null {
+  const raw = (value || "").trim();
+  if (!raw) return null;
+  const safe = safeImageUrl(raw);
+  if (!safe) throw new Error(`Enter a valid image URL for the ${label} (https://… or /asset).`);
+  return safe;
+}
+
+function productPayload(input: ProductInput) {
+  return {
+    sku: input.sku.trim(),
+    slug: input.slug.trim(),
+    name: input.name.trim(),
+    brand_id: input.brandId,
+    category_id: input.categoryId,
+    short_description: input.shortDescription,
+    description: input.description,
+    specs: input.specs,
+    price: input.price,
+    compare_at_price: input.compareAtPrice,
+    cost_price: input.costPrice,
+    low_stock_threshold: input.lowStockThreshold,
+    image_url: imageUrlOrNull(input.imageUrl, "product"),
+    gallery: input.gallery
+      .map((url) => url.trim())
+      .filter(Boolean)
+      .slice(0, 8)
+      .map((url) => imageUrlOrNull(url, "gallery image") as string),
+    use_cases: input.useCases,
+    status: input.status,
+    is_featured: input.isFeatured,
+    is_new: input.isNew,
+    warranty_months: input.warrantyMonths,
+    sort_order: input.sortOrder,
+  };
+}
+
+export async function saveProduct(input: ProductInput, id?: string): Promise<Product> {
+  const sb = requireSupabase();
+  const payload = productPayload(input);
+  const res = id
+    ? await sb.from("products").update(payload).eq("id", id).select("*")
+    : await sb.from("products").insert({ ...payload, stock: input.stock }).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Product could not be saved. Check your permissions.");
+  return mapProduct(row);
+}
+
+export async function deleteProduct(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("products").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export interface CategoryInput {
+  slug: string;
+  name: Localized;
+  icon: string;
+  imageUrl: string | null;
+  isFeatured: boolean;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export async function saveCategory(input: CategoryInput, id?: string): Promise<Category> {
+  const sb = requireSupabase();
+  const payload = {
+    slug: input.slug.trim(),
+    name: input.name,
+    icon: input.icon,
+    image_url: imageUrlOrNull(input.imageUrl, "category"),
+    is_featured: input.isFeatured,
+    sort_order: input.sortOrder,
+    is_active: input.isActive,
+  };
+  const res = id
+    ? await sb.from("categories").update(payload).eq("id", id).select("*")
+    : await sb.from("categories").insert(payload).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Category could not be saved.");
+  return mapCategory(row);
+}
+
+export async function deleteCategory(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("categories").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export interface BrandInput {
+  name: string;
+  slug: string;
+  logoUrl: string | null;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export async function saveBrand(input: BrandInput, id?: string): Promise<Brand> {
+  const sb = requireSupabase();
+  const payload = {
+    name: input.name.trim(),
+    slug: input.slug.trim(),
+    logo_url: imageUrlOrNull(input.logoUrl, "brand"),
+    sort_order: input.sortOrder,
+    is_active: input.isActive,
+  };
+  const res = id
+    ? await sb.from("brands").update(payload).eq("id", id).select("*")
+    : await sb.from("brands").insert(payload).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Brand could not be saved.");
+  return mapBrand(row);
+}
+
+export async function deleteBrand(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("brands").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export interface CustomerInput {
+  fullName: string;
+  phone: string;
+  email: string | null;
+  wilayaCode: string | null;
+  cityId: number | null;
+  cityName: string | null;
+  address: string | null;
+  status: CustomerStatus;
+  tags: string[];
+  notes: string;
+}
+
+export async function saveCustomer(input: CustomerInput, id?: string): Promise<Customer> {
+  const sb = requireSupabase();
+  const payload = {
+    full_name: input.fullName.trim(),
+    phone: input.phone.trim(),
+    email: input.email || null,
+    wilaya_code: input.wilayaCode || null,
+    city_id: input.cityId,
+    city_name: input.cityName || null,
+    address: input.address || null,
+    status: input.status,
+    tags: input.tags,
+    notes: input.notes,
+  };
+  const res = id
+    ? await sb.from("customers").update(payload).eq("id", id).select("*")
+    : await sb.from("customers").insert(payload).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Customer could not be saved.");
+  return mapCustomer(row);
+}
+
+export async function addInteraction(input: {
+  customerId: string;
+  type: InteractionType;
+  subject: string;
+  body: string;
+  createdBy: string | null;
+}): Promise<void> {
+  const { error } = await requireSupabase().from("customer_interactions").insert({
+    customer_id: input.customerId,
+    type: input.type,
+    subject: input.subject.trim(),
+    body: input.body.trim(),
+    created_by: input.createdBy,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export interface PromotionInput {
+  code: string;
+  name: string;
+  description: string;
+  discountType: DiscountType;
+  discountValue: number;
+  minOrderTotal: number;
+  maxUses: number | null;
+  startsAt: string;
+  endsAt: string | null;
+  scope: PromotionScope;
+  categoryId: string | null;
+  productId: string | null;
+  status: PromotionStatus;
+}
+
+export async function savePromotion(input: PromotionInput, id?: string): Promise<Promotion> {
+  const sb = requireSupabase();
+  const payload = {
+    code: input.code.trim().toUpperCase(),
+    name: input.name.trim(),
+    description: input.description.trim(),
+    discount_type: input.discountType,
+    discount_value: input.discountValue,
+    min_order_total: input.minOrderTotal,
+    max_uses: input.maxUses,
+    starts_at: input.startsAt,
+    ends_at: input.endsAt,
+    scope: input.scope,
+    category_id: input.scope === "category" ? input.categoryId : null,
+    product_id: input.scope === "product" ? input.productId : null,
+    status: input.status,
+  };
+  const res = id
+    ? await sb.from("promotions").update(payload).eq("id", id).select("*")
+    : await sb.from("promotions").insert(payload).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Promotion could not be saved.");
+  return mapPromotion(row);
+}
+
+export async function deletePromotion(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("promotions").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export interface WilayaInput {
+  code: string;
+  nameFr: string;
+  nameEn: string;
+  nameAr: string;
+  homeFee: number;
+  relayAvailable: boolean;
+  relayFee: number | null;
+  deliveryDaysMin: number;
+  deliveryDaysMax: number;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export async function saveWilaya(input: WilayaInput, isNew = false): Promise<Wilaya> {
+  const sb = requireSupabase();
+  const payload = {
+    code: input.code.trim(),
+    name_fr: input.nameFr.trim(),
+    name_en: input.nameEn.trim() || input.nameFr.trim(),
+    name_ar: input.nameAr.trim() || input.nameFr.trim(),
+    home_fee: input.homeFee,
+    relay_available: input.relayAvailable,
+    relay_fee: input.relayAvailable ? input.relayFee : null,
+    delivery_days_min: input.deliveryDaysMin,
+    delivery_days_max: input.deliveryDaysMax,
+    is_active: input.isActive,
+    sort_order: input.sortOrder,
+  };
+  const res = isNew
+    ? await sb.from("wilayas").insert(payload).select("*")
+    : await sb.from("wilayas").update(payload).eq("code", payload.code).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Wilaya could not be saved.");
+  return mapWilaya(row);
+}
+
+export async function saveCity(input: {
+  id?: number;
+  wilayaCode: string;
+  nameFr: string;
+  nameEn: string;
+  nameAr: string;
+  sortOrder: number;
+}): Promise<City> {
+  const sb = requireSupabase();
+  const payload = {
+    wilaya_code: input.wilayaCode,
+    name_fr: input.nameFr.trim(),
+    name_en: input.nameEn.trim() || input.nameFr.trim(),
+    name_ar: input.nameAr.trim() || input.nameFr.trim(),
+    sort_order: input.sortOrder,
+  };
+  const res = input.id
+    ? await sb.from("cities").update(payload).eq("id", input.id).select("*")
+    : await sb.from("cities").insert(payload).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Municipality could not be saved.");
+  return mapCity(row);
+}
+
+export async function deleteCity(id: number): Promise<void> {
+  const { error } = await requireSupabase().from("cities").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export interface HeroSlideInput {
+  productId: string;
+  eyebrow: string;
+  theme: "pink" | "violet" | "blue";
+  imageUrl: string | null;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export async function saveHeroSlide(input: HeroSlideInput, id?: string): Promise<HeroSlide> {
+  const sb = requireSupabase();
+  const payload = {
+    product_id: input.productId,
+    eyebrow: input.eyebrow.trim(),
+    theme: input.theme,
+    image_url: imageUrlOrNull(input.imageUrl, "hero slide"),
+    sort_order: input.sortOrder,
+    is_active: input.isActive,
+  };
+  const res = id
+    ? await sb.from("hero_slides").update(payload).eq("id", id).select("*")
+    : await sb.from("hero_slides").insert(payload).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Hero slide could not be saved.");
+  return mapHeroSlide(row);
+}
+
+export async function deleteHeroSlide(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("hero_slides").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function updateReviewStatus(id: string, status: ReviewStatus, userId: string | null): Promise<void> {
+  const { error } = await requireSupabase()
+    .from("product_reviews")
+    .update({ status, moderated_at: new Date().toISOString(), moderated_by: userId })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteReview(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("product_reviews").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function updateSubscriberStatus(id: string, status: SubscriberStatus): Promise<void> {
+  const { error } = await requireSupabase()
+    .from("newsletter_subscribers")
+    .update({
+      status,
+      unsubscribed_at: status === "unsubscribed" ? new Date().toISOString() : null,
+    })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteSubscriber(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("newsletter_subscribers").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export interface SettingsInput {
+  storeName: string;
+  logoUrl: string | null;
+  tagline: Localized;
+  contactEmail: string;
+  contactPhone: string;
+  whatsapp: string;
+  instagram: string;
+  facebook: string;
+  currency: string;
+  freeShippingThreshold: number;
+  codEnabled: boolean;
+  cibEnabled: boolean;
+  edahabiaEnabled: boolean;
+  bankTransferEnabled: boolean;
+  announcement: Localized;
+  announcementActive: boolean;
+  legalName: string;
+  legalEmail: string;
+  legalPhone: string;
+  address: string;
+  rcNumber: string;
+  nifNumber: string;
+  aiNumber: string;
+  supportHours: string;
+  defaultLang: "fr" | "en" | "ar";
+}
+
+export async function saveSettings(input: SettingsInput): Promise<StoreSettings> {
+  const res = await requireSupabase()
+    .from("store_settings")
+    .update({
+      store_name: input.storeName.trim(),
+      logo_url: imageUrlOrNull(input.logoUrl, "store logo") ?? "",
+      tagline: input.tagline,
+      contact_email: input.contactEmail.trim(),
+      contact_phone: input.contactPhone.trim(),
+      whatsapp: input.whatsapp.trim(),
+      instagram: input.instagram.trim(),
+      facebook: input.facebook.trim(),
+      currency: input.currency.trim().toUpperCase() || "DZD",
+      free_shipping_threshold: input.freeShippingThreshold,
+      cod_enabled: input.codEnabled,
+      cib_enabled: input.cibEnabled,
+      edahabia_enabled: input.edahabiaEnabled,
+      bank_transfer_enabled: input.bankTransferEnabled,
+      announcement: input.announcement,
+      announcement_active: input.announcementActive,
+      legal_name: input.legalName.trim(),
+      legal_email: input.legalEmail.trim(),
+      legal_phone: input.legalPhone.trim(),
+      address: input.address.trim(),
+      rc_number: input.rcNumber.trim(),
+      nif_number: input.nifNumber.trim(),
+      ai_number: input.aiNumber.trim(),
+      support_hours: input.supportHours.trim(),
+      default_lang: input.defaultLang,
+    })
+    .eq("id", 1)
+    .select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Settings could not be saved.");
+  return mapSettings(row);
+}
+
+// ---------------------------------------------------------------------------
+// Storefront content: legal pages + buying guides
+// ---------------------------------------------------------------------------
+export interface LegalPageInput {
+  slug: string;
+  title: Localized;
+  summary: Localized;
+  body: Localized;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export const fetchAllLegalPages = (): Promise<LegalPage[]> =>
+  fetchAllRows<Record<string, unknown>>("legal_pages", (q) =>
+    q.select("*").order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapLegalPage));
+
+export async function saveLegalPage(input: LegalPageInput, isNew = false): Promise<LegalPage> {
+  const sb = requireSupabase();
+  const payload = {
+    slug: input.slug.trim().toLowerCase(),
+    title: input.title,
+    summary: input.summary,
+    body: input.body,
+    sort_order: input.sortOrder,
+    is_active: input.isActive,
+  };
+  const res = isNew
+    ? await sb.from("legal_pages").insert(payload).select("*")
+    : await sb.from("legal_pages").update(payload).eq("slug", payload.slug).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Legal page could not be saved.");
+  return mapLegalPage(row);
+}
+
+export async function deleteLegalPage(slug: string): Promise<void> {
+  const { error } = await requireSupabase().from("legal_pages").delete().eq("slug", slug);
+  if (error) throw new Error(error.message);
+}
+
+export interface BuyingGuideInput {
+  title: Localized;
+  body: Localized;
+  categoryId: string | null;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export const fetchAllBuyingGuides = (): Promise<BuyingGuide[]> =>
+  fetchAllRows<Record<string, unknown>>("buying_guides", (q) =>
+    q.select("*").order("sort_order", { ascending: true }),
+  ).then((rows) => rows.map(mapBuyingGuide));
+
+export async function saveBuyingGuide(input: BuyingGuideInput, id?: string): Promise<BuyingGuide> {
+  const sb = requireSupabase();
+  const payload = {
+    title: input.title,
+    body: input.body,
+    category_id: input.categoryId,
+    sort_order: input.sortOrder,
+    is_active: input.isActive,
+  };
+  const res = id
+    ? await sb.from("buying_guides").update(payload).eq("id", id).select("*")
+    : await sb.from("buying_guides").insert(payload).select("*");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Buying guide could not be saved.");
+  return mapBuyingGuide(row);
+}
+
+export async function deleteBuyingGuide(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("buying_guides").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+// ---------------------------------------------------------------------------
+// Staff accounts — created and managed by the owner through the staff-admin
+// Edge Function (service role stays server-side; the function re-checks that
+// the caller is an active owner before touching auth.users).
+// ---------------------------------------------------------------------------
+async function invokeStaffAdmin<T>(payload: Record<string, unknown>): Promise<T> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.functions.invoke("staff-admin", { body: payload });
+  if (error) {
+    let message = error.message || "Staff request failed.";
+    const context = (error as { context?: Response }).context;
+    if (context && typeof context.json === "function") {
+      try {
+        const body = (await context.clone().json()) as { error?: string; message?: string };
+        message = body.error || body.message || message;
+      } catch {
+        /* keep generic message */
+      }
+    }
+    throw new Error(message);
+  }
+  const result = (data ?? {}) as { error?: string } & T;
+  if (result.error) throw new Error(result.error);
+  return result;
+}
+
+export async function fetchStaffAccounts(): Promise<StaffAccount[]> {
+  const result = await invokeStaffAdmin<{ accounts: StaffAccount[] }>({ action: "list" });
+  return Array.isArray(result.accounts) ? result.accounts : [];
+}
+
+export async function createStaffAccount(input: StaffCreateInput): Promise<StaffAccount> {
+  const result = await invokeStaffAdmin<{ account: StaffAccount }>({ action: "create", ...input });
+  return result.account;
+}
+
+export async function updateStaffAccount(input: StaffUpdateInput): Promise<StaffAccount> {
+  const result = await invokeStaffAdmin<{ account: StaffAccount }>({ action: "update", ...input });
+  return result.account;
+}
+
+export async function deleteStaffAccount(userId: string): Promise<void> {
+  await invokeStaffAdmin<{ ok: boolean }>({ action: "delete", userId });
+}
+
+export type { PaymentMethod };

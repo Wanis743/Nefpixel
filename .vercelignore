@@ -1,0 +1,19 @@
+# Never upload secrets or local/backend assets to Vercel.
+.env
+.env.*
+.local-data
+node_modules
+dist
+supabase
+scripts
+server
+SECURITY.md
+README.md
+*.log
+*.local
+
+dist-prev-*
+dist-*
+
+dist-prev-*
+dist-*

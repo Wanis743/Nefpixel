@@ -1,0 +1,268 @@
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { ArrowLeft, ChevronRight, ShoppingBag, Star, Truck } from "lucide-react";
+import { useStorefront } from "../StorefrontContext";
+import { CompareButton, FavButton, MiniProduct, Price, ProductImage, StockLabel } from "../parts";
+import { useToast } from "../../../components/Toast";
+import { submitReview } from "../../../lib/storefrontApi";
+import { localized, formatDate } from "../../../lib/format";
+
+export default function ProductPanel() {
+  const ctx = useStorefront();
+  const {
+    currentProduct: product,
+    productReviews,
+    catName,
+    brandName,
+    addToCart,
+    fromPanel,
+    backPanel,
+    openPanel,
+    t,
+    langKey,
+    money,
+    products,
+    viewProduct,
+    deliveryFee,
+    currentWilaya,
+    settings,
+    cartSubtotal,
+    errorText,
+  } = ctx;
+  const toast = useToast();
+  const [author, setAuthor] = useState("");
+  const [rating, setRating] = useState(5);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  const [activeImage, setActiveImage] = useState<string | null>(null);
+  useEffect(() => setActiveImage(null), [product?.id]);
+
+  const reviewMutation = useMutation({
+    mutationFn: submitReview,
+    onSuccess: () => {
+      setSubmitted(true);
+      setAuthor("");
+      setTitle("");
+      setBody("");
+      setRating(5);
+      toast.push(
+        t("Merci ! Votre avis sera publié après validation.", "Thanks! Your review will appear after moderation.", "شكرا! سيظهر تقييمك بعد المراجعة."),
+      );
+    },
+    onError: (err) => toast.push(errorText(err), "error"),
+  });
+
+  const reviews = product ? productReviews(product.id) : [];
+  const related = useMemo(() => {
+    if (!product) return [];
+    return products
+      .filter((p) => p.id !== product.id)
+      .map((p) => ({
+        product: p,
+        score:
+          (p.categoryId === product.categoryId ? 2 : 0) +
+          p.useCases.filter((u) => product.useCases.includes(u)).length,
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.product.sortOrder - b.product.sortOrder)
+      .slice(0, 3)
+      .map((entry) => entry.product);
+  }, [product, products]);
+
+  if (!product) return null;
+
+  const category = ctx.categories.find((c) => c.id === product.categoryId);
+  const galleryImages = [product.imageUrl, ...product.gallery].filter(Boolean) as string[];
+  const avg = reviews.length ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length : 0;
+  const free = settings.freeShippingThreshold > 0 && cartSubtotal >= settings.freeShippingThreshold;
+
+  function onReviewSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!product || reviewMutation.isPending) return;
+    reviewMutation.mutate({
+      productId: product.id,
+      authorName: author,
+      rating,
+      title,
+      body,
+    });
+  }
+
+  return (
+    <div className="stack detail">
+      {fromPanel && (
+        <button type="button" className="row back-link" onClick={backPanel}>
+          <ArrowLeft className="dir" />
+          {t("Retour", "Back", "رجوع")}
+        </button>
+      )}
+      <div className="product-img">
+        <ProductImage product={product} src={activeImage ?? product.imageUrl} />
+        <div className="tools">
+          <FavButton product={product} />
+          <CompareButton product={product} />
+        </div>
+      </div>
+      {galleryImages.length > 1 && (
+        <div className="gallery-thumbs" role="group" aria-label={t("Photos du produit", "Product photos", "صور المنتج")}>
+          {galleryImages.map((image, index) => (
+            <button
+              type="button"
+              key={`${image}-${index}`}
+              className={(activeImage ?? product.imageUrl) === image ? "active" : ""}
+              aria-label={`${t("Photo", "Photo", "صورة")} ${index + 1}`}
+              aria-pressed={(activeImage ?? product.imageUrl) === image}
+              onClick={() => setActiveImage(image)}
+            >
+              <ProductImage product={product} src={image} />
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="spread">
+        <div>
+          <small className="eyebrow-text">
+            {brandName(product.brandId)}
+            {category ? ` · ${catName(category)}` : ""}
+          </small>
+          <h2>{product.name}</h2>
+        </div>
+        <StockLabel product={product} />
+      </div>
+      <p>{localized(product.description, langKey) || localized(product.shortDescription, langKey)}</p>
+      <div className="row wrap">
+        {product.specs.map((spec) => (
+          <bdi className="chip" key={spec}>
+            {spec}
+          </bdi>
+        ))}
+      </div>
+      <Price product={product} />
+      <button type="button" className="cta" disabled={product.stock <= 0} onClick={() => addToCart([product.id])}>
+        <ShoppingBag />
+        {product.stock > 0
+          ? t("Ajouter au panier", "Add to bag", "أضف إلى السلة")
+          : t("Indisponible", "Unavailable", "غير متوفر")}
+      </button>
+      <div className="soft product-assurances">
+        <span>
+          {t(`Garantie ${product.warrantyMonths} mois`, `${product.warrantyMonths}-month warranty`, `ضمان ${product.warrantyMonths} شهرا`)}
+        </span>
+        <span>{t("Référence", "SKU", "المرجع")} {product.sku}</span>
+      </div>
+      <button type="button" className="row delivery-row" onClick={() => openPanel("delivery")}>
+        <Truck />
+        <span>
+          {currentWilaya
+            ? langKey === "ar"
+              ? currentWilaya.nameAr
+              : langKey === "en"
+                ? currentWilaya.nameEn
+                : currentWilaya.nameFr
+            : "—"}{" "}
+          · {free ? t("Livraison offerte", "Free delivery", "توصيل مجاني") : money(deliveryFee)}
+        </span>
+        <ChevronRight className="dir end" />
+      </button>
+
+      <section className="reviews">
+        <div className="spread">
+          <h3>{t("Avis clients", "Customer reviews", "تقييمات العملاء")}</h3>
+          {reviews.length > 0 && (
+            <span className="rating-summary row">
+              <Star fill="currentColor" /> {avg.toFixed(1)} · {reviews.length}
+            </span>
+          )}
+        </div>
+        {reviews.length === 0 ? (
+          <p>{t("Aucun avis publié pour le moment.", "No reviews yet.", "لا توجد تقييمات بعد.")}</p>
+        ) : (
+          <div className="review-list">
+            {reviews.map((review) => (
+              <article key={review.id} className="review">
+                <div className="spread">
+                  <b>{review.authorName}</b>
+                  <span className="stars" aria-label={`${review.rating}/5`}>
+                    {Array.from({ length: 5 }).map((_, index) => (
+                      <Star key={index} size={14} fill={index < review.rating ? "currentColor" : "none"} />
+                    ))}
+                  </span>
+                </div>
+                {review.title && <strong>{review.title}</strong>}
+                <p>{review.body}</p>
+                <small>{formatDate(review.createdAt, langKey)}</small>
+              </article>
+            ))}
+          </div>
+        )}
+
+        <details className="review-form-wrap">
+          <summary>{t("Laisser un avis", "Write a review", "اكتب تقييما")}</summary>
+          {submitted && (
+            <p className="form-success" role="status">
+              {t("Avis envoyé. Il apparaîtra après validation.", "Review sent. It will appear after moderation.", "تم إرسال التقييم. سيظهر بعد المراجعة.")}
+            </p>
+          )}
+          <form className="stack review-form" onSubmit={onReviewSubmit}>
+            <label>
+              {t("Votre nom", "Your name", "اسمك")}
+              <input value={author} onChange={(e) => setAuthor(e.target.value)} required minLength={2} maxLength={80} autoComplete="name" />
+            </label>
+            <div>
+              <span className="field-label">{t("Note", "Rating", "التقييم")}</span>
+              <div className="star-picker" role="radiogroup" aria-label={t("Note", "Rating", "التقييم")}>
+                {[1, 2, 3, 4, 5].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={rating === value}
+                    aria-label={`${value}/5`}
+                    onClick={() => setRating(value)}
+                  >
+                    <Star fill={value <= rating ? "currentColor" : "none"} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label>
+              {t("Titre (optionnel)", "Title (optional)", "العنوان (اختياري)")}
+              <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} />
+            </label>
+            <label>
+              {t("Votre avis", "Your review", "تقييمك")}
+              <textarea value={body} onChange={(e) => setBody(e.target.value)} required minLength={5} maxLength={1500} rows={3} />
+            </label>
+            <button type="submit" className="cta" disabled={reviewMutation.isPending} aria-busy={reviewMutation.isPending}>
+              {reviewMutation.isPending
+                ? t("Envoi…", "Sending…", "جارٍ الإرسال…")
+                : t("Envoyer l’avis", "Submit review", "إرسال التقييم")}
+            </button>
+          </form>
+        </details>
+      </section>
+
+      {related.length > 0 && (
+        <section>
+          <h3>{t("À découvrir aussi", "You might also like", "قد يعجبك أيضا")}</h3>
+          <div className="stack related-list">
+            {related.map((item) => (
+              <div key={item.id} className="row">
+                <MiniProduct product={item} />
+                <button
+                  type="button"
+                  className="round"
+                  aria-label={t("Voir", "View", "عرض")}
+                  onClick={() => viewProduct(item.id)}
+                >
+                  <ChevronRight className="dir" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

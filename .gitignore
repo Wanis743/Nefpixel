@@ -1,0 +1,18 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-*/
+dist-ssr/
+
+# Local runtime data, logs & OS files
+.local-data/
+*.log
+.DS_Store
+
+# Environment files and platform credentials (never commit)
+.env*
+!.env.example
+.vercel
+
+# WorkBuddy project metadata (internal notes, not part of the app)
+.workbuddy-ai/
