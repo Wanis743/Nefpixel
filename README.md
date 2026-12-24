@@ -81,6 +81,10 @@ npm run preview:local   # serves dist/ on http://localhost:4173 with the local r
 
 The app is a standard Supabase client; nothing in the application code is specific to the local
 runtime.
+Shopper-facing data reads and guest RPCs use a separate non-persistent anonymous client; an
+active staff session is never attached to storefront requests. The admin client remains isolated
+for protected operations, and its session tokens are kept in tab-scoped `sessionStorage` (or
+in-memory storage where browser storage is unavailable), not persistent `localStorage`.
 
 1. **Create a project** at <https://supabase.com> (choose a region close to Algeria, e.g. EU).
 2. **Run the migrations** in the SQL Editor (or with the Supabase CLI), in filename order:
@@ -93,6 +97,16 @@ runtime.
      logo, default language, legal pages and buying guides tables, real order tracking (carrier,
      tracking number, shipped/delivered stamps, customer-facing event notes), owner-only staff
      management RPC, and the public `media` storage bucket with manager-only write policies.
+   * `supabase/migrations/20261223043123_restrict_inventory_reads_and_stock_writes.sql` — manager-only
+     inventory ledger reads and audited stock changes.
+   * `supabase/migrations/20261223043208_enforce_aal2_for_staff_with_mfa.sql` — require AAL2 for
+     staff accounts with a verified TOTP factor (the mandatory-MFA migration enforces verified enrollment for every staff role).
+   * `supabase/migrations/20261223043328_index_uncovered_foreign_keys.sql` — supporting FK indexes.
+   * `supabase/migrations/20261223043400_support_dashboard_and_product_access.sql` — manager-only
+     dashboard/product access and a label-only product lookup for review moderation.
+   * `supabase/migrations/20261223050000_enforce_mfa_and_narrow_guest_rpcs.sql` — mandatory TOTP +
+     AAL2 for every staff role, authenticated-role revocation from guest RPCs, forced RLS on the
+     private rate-limit table, and calendar-independent order references.
    * `supabase/seed.sql` *(optional, recommended for a first deploy)* — the NEFPIXEL catalog (1,078
      products, 17 categories, 100 brands — including ASUS, MSI, AMD, Intel, Acer, Lenovo, HP, Dell,
      Apple, Gigabyte, ASRock, Sapphire, Palit, Zotac, PNY, PowerColor, Inno3D, Colorful, Galax,
@@ -124,7 +138,7 @@ runtime.
    The script creates (or finds) the Auth user through the Admin API with the
    `app_metadata.nefpixel_role` marker and upserts its `profiles` row with the requested role.
    After that, the owner creates and manages every other staff account from **Staff** in the
-   operations system (see the hosted notes below). Passwords must be 12–128 characters. Public
+   operations system (see the hosted notes below). Passwords must be 14–128 characters with mixed case, a digit and a symbol. Public
    sign-up must stay disabled: customers order as guests and never get an account.
 
 5. **Deploy the `staff-admin` Edge Function** (owner-only staff management):
@@ -151,7 +165,7 @@ runtime.
 `.env.local` in this workspace is configured for the hosted Supabase project
 `zclwdwelaoyzkmdrsygk` (region `eu-west-3`, Postgres 17), and `npm run dev` runs directly against it.
 
-* All three migrations, the seed and the December 2026 catalog/content sync are applied (1,078
+* The three core schema migrations, seed and December 2026 catalog/content sync are applied (1,078
   products with per-product WebP images, 17 categories, 100 brands, 69 wilayas, 1,541
   municipalities, 5 legal pages, 5 buying guides, 20 demo orders, 12 customers, 12 reviews, 2
   promo codes, 3 hero slides, 7 subscribers, `private` rate-limit/validation helpers, deferred
@@ -162,13 +176,17 @@ runtime.
   `support@nefpixel.dz` (support). Their passwords were rotated to unique strong values (they no
   longer match the local demo passwords above) and each carries `app_metadata.nefpixel_role`.
   Only the owner can create, reset, disable or delete staff accounts, from **Staff** in the admin
-  shell. Each staff member can enroll a TOTP authenticator from **Account**; the sign-in page then
-  asks for the 6-digit code after the password.
+  shell. The sign-in screen forces every staff member to enroll a TOTP authenticator before any
+  staff profile or privileged data is loaded; every subsequent sign-in and database role check
+  requires a verified TOTP factor and AAL2.
 * Hosted Auth settings: public sign-up **disabled**, anonymous/phone providers off, minimum
-  password length 12 (no composition rules), JWT expiry 1 h, refresh-token rotation on, TOTP MFA
-  enabled. Leaked-password protection is not available on the current Supabase plan (Pro only).
-  TOTP enrollment per staff member and production `site_url` still need to be set in the
-  dashboard. See [`SECURITY.md`](SECURITY.md) for the full checklist.
+  password length was previously 12 with no composition rules. This local update enforces 14+
+  characters and mixed case/digit/symbol rules in staff provisioning; update hosted Auth settings
+  to match. The support-permissions and mandatory-MFA migrations are included in this local
+  project and still need to be applied to the hosted database. Leaked-password protection was
+  reported disabled by the hosted security scan and must be enabled in Auth settings when the
+  plan supports it (Pro or above). The sign-in page now forces each staff member through TOTP
+  enrollment before loading staff data. See [`SECURITY.md`](SECURITY.md) for the full checklist.
 * **Live production site:** https://nefpixel.vercel.app (Vercel project
   `wanis743s-projects/nefpixel`). The build runs on Vercel with `VITE_SUPABASE_URL` and
   `VITE_SUPABASE_ANON_KEY` set for Production + Preview; `.vercelignore` keeps `.env.local`,
@@ -209,9 +227,10 @@ runtime.
   notes. Media uploads are re-encoded to WebP client-side and the bucket only accepts image MIME
   types up to 2 MB from active managers.
 * **Staff sign-in:** `/admin/login` is a single quiet card (no marketing panel), staff-only, with
-  no sign-up link, generic errors, Caps Lock warning, password visibility, an optional TOTP
-  challenge step (AAL2), auto-lock after 20 minutes of inactivity and cached admin data cleared on
-  sign-out. Local runtime locks an account/IP after 5 failed password attempts for 15 minutes;
+  no sign-up link, generic errors, Caps Lock warning, password visibility, mandatory TOTP
+  enrollment on first access and a TOTP challenge at every subsequent sign-in (AAL2), auto-lock
+  after 20 minutes of inactivity and cached admin data cleared on sign-out. Local runtime locks an
+  account/IP after 5 failed password attempts for 15 minutes;
   hosted Supabase Auth applies its own IP rate limits.
 * **Loading states:** storefront and admin use layout-matched skeleton placeholders (hero, tiles,
   product cards, KPI strip, charts, tables, forms, drawers) instead of spinners.
@@ -327,8 +346,9 @@ The back office follows a deliberately restrained visual system so it does not d
   status (instead of a multi-slice donut), single-colour bars for wilaya revenue and sign-ups.
 * **Staff sign-in** is one quiet card on a light grey page: logo + “Staff”, a short heading, email,
   password and a single ink button — no marketing panel, hero copy, chips or icon tiles.
-* **Account** (topbar) lets any staff member change their password and enroll/disable a TOTP
-  authenticator; the sign-in page asks for the 6-digit code when a verified factor exists.
+* **Account** (topbar) requires the current password to change a password, signs out other
+  sessions after a password change, and displays authenticator status. Staff cannot remove their
+  own required TOTP factor from the UI; account recovery must be coordinated with the project owner.
 * **Multilingual copy.** English source strings are the keys. Wrap new copy in `t("…")` from
   `src/features/admin/i18n.tsx` (`{name}` placeholders filled from the second argument; use
   `tPlural()` for counts), then add the French and Arabic entries to
@@ -352,7 +372,7 @@ affected by these admin-only rules (`src/features/admin/`).
   record an inventory movement.
 * Terminal states (`delivered`, `cancelled`, `returned`) cannot be reopened; cancelled/returned
   orders cannot be marked paid.
-* Order numbers use `NP-YYMM-XXXXXXXXXX` (10 random hex characters, generated by `next_order_number()`).
+* Order numbers use `NP-####-XXXXXXXXXX` (a random numeric segment plus 40 random bits; no calendar-derived prefix).
 * Each status change records an internal `note` (staff timeline) and a customer-facing
   `customer_note` (tracking page). Shipped/delivered orders stamp `shipped_at` / `delivered_at`;
   carrier and tracking number are saved from the order drawer and shown on `/track`.
@@ -368,6 +388,10 @@ supabase/
   migrations/20261221000000_nefpixel_core.sql   schema, RLS, triggers, views, RPCs
   migrations/20261222000000_nefpixel_security_hardening.sql   guest-only guard, rate limits, grants, idempotency
   migrations/20261223000000_nefpixel_expansion.sql            settings/legal/tracking/storage/staff
+  migrations/20261223043123_restrict_inventory_reads_and_stock_writes.sql
+  migrations/20261223043208_enforce_aal2_for_staff_with_mfa.sql
+  migrations/20261223043328_index_uncovered_foreign_keys.sql
+  migrations/20261223043400_support_dashboard_and_product_access.sql (pending hosted rollout)
   functions/staff-admin/index.ts              owner-only staff management Edge Function
   seed.sql                                    generated demo data
   local/auth_bootstrap.sql                    dev-only auth schema for the local runtime
@@ -421,7 +445,7 @@ guides, new settings columns) for applying catalog/content updates to a hosted d
 | `npm run dev` | Start the local runtime + Vite dev server (skips the runtime if `.env.local` targets a hosted project) |
 | `npm run dev:supabase` | Vite only — expects `.env.local` to point at a running Supabase (hosted or local) |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm run test:db` | Runs the 91 database assertions (RLS, checkout RPC, promo rules, stock, permissions, owner-only staff, tracking notes, content tables, order lifecycle) against in-memory PostgreSQL |
+| `npm run test:db` | Runs the in-memory PostgreSQL regression suite for RLS, checkout, promo rules, stock, permissions, MFA assurance, staff access, tracking and order lifecycle |
 | `npm run build` | Typecheck + production build (`dist/`) |
 | `npm run build:local` | Typecheck + build with the local runtime credentials baked in |
 | `npm run preview:local` | Serve the `build:local` output with the local runtime on port 4173 |
@@ -434,10 +458,9 @@ Admin pages are lazy-loaded, so the storefront bundle does not include the dashb
 
 ## 7. Verification status
 
-* `npm run typecheck` — clean.
-* `npm run test:db` — 91 passed, 0 failed.
-* `npm run build` and `npm run build:local` — succeed.
-* Browser walkthroughs (headless Edge/Puppeteer) covered: storefront home/search/product/cart/
+* The earlier December 2026 baseline recorded a clean typecheck, 91 database assertions and successful production/local builds.
+* This working copy adds role-boundary, MFA assurance and direct-stock-write regression tests. Re-run `npm run check` after installing dependencies; results for this edited copy are not yet recorded here.
+* Browser walkthroughs (headless Edge/Puppeteer) from the earlier baseline covered: storefront home/search/product/cart/
   checkout/promo/tracking/newsletter/FR-EN-AR; out-of-stock products; relay vs. home delivery;
   free-shipping threshold; admin login and every admin route; order workflow through delivery and
   payment; CRM notes/interactions/new customer; product/category/brand CRUD; stock adjustment and
@@ -455,3 +478,9 @@ RPCs, JWT sessions, RLS via role switching). It does not implement embedded sele
 (`select=*,relation(...)`), Realtime or email delivery — none of which the app uses. Storage
 (`/storage/v1` for the public `media` bucket) and the `staff-admin` function are emulated locally
 against `.local-data/storage`; use a hosted Supabase project for production.
+
+## Security
+
+Staff access requires a verified authenticator-app TOTP factor and an AAL2 session. The sign-in code must be deployed before the enforcement migrations so every existing staff member can enroll; verify enrollment for all required accounts, then apply the migrations in order. The `staff-admin` Edge Function rejects browser origins unless they exactly match the comma-separated `STAFF_ADMIN_ALLOWED_ORIGINS` secret. Configure that secret with the production storefront origin (and any explicitly trusted preview origins) before deploying the function; an empty allowlist is intentionally fail-closed.
+
+Hosted Supabase Auth still needs its dashboard password controls enabled separately: set a 14-character minimum, require uppercase, lowercase, digits and symbols, enable leaked-password protection when available, and require current-password/reauthentication for password changes. These settings are not included in SQL migrations. Deploy the new sign-in flow first and ensure every staff member has completed TOTP enrollment before applying the mandatory-MFA migration; otherwise staff without a verified factor will be denied by database role checks.

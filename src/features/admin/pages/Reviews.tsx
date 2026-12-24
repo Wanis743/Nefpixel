@@ -3,8 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MessageSquareText, Search, Trash2, X } from "lucide-react";
 import {
   deleteReview,
-  fetchAllProducts,
   fetchAllReviews,
+  fetchReviewProductNames,
   updateReviewStatus,
 } from "../../../lib/adminApi";
 import { formatDate, formatNumber, timeAgo } from "../../../lib/format";
@@ -25,10 +25,10 @@ export default function Reviews() {
   const [deleteTarget, setDeleteTarget] = useState<Review | null>(null);
 
   const reviewsQuery = useQuery({ queryKey: ["admin", "reviews"], queryFn: fetchAllReviews });
-  const productsQuery = useQuery({ queryKey: ["admin", "products"], queryFn: fetchAllProducts });
+  const productsQuery = useQuery({ queryKey: ["admin", "review-product-names"], queryFn: fetchReviewProductNames });
 
   const productById = useMemo(
-    () => new Map((productsQuery.data ?? []).map((p) => [p.id, p])),
+    () => new Map((productsQuery.data ?? []).map((product) => [product.id, product])),
     [productsQuery.data],
   );
   const reviews = reviewsQuery.data ?? [];

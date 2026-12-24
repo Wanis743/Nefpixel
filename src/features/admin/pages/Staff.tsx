@@ -43,12 +43,12 @@ const ROLE_HELP: Record<StaffRole, string> = {
 const ROLE_OPTIONS: StaffRole[] = ["support", "manager", "admin", "owner"];
 
 function passwordProblem(password: string): string {
-  if (password.length < 12 || password.length > 128) return t("Staff passwords must be 12–128 characters.");
+  if (password.length < 14 || password.length > 128) return t("Staff passwords must be 14–128 characters.");
   if (/^(password|123456|azerty|qwerty|admin|welcome)/i.test(password)) {
     return t("Choose a less predictable password.");
   }
-  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
-    return t("Use at least one letter and one number in the password.");
+  if (!/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
+    return t("Use upper- and lowercase letters, a number and a symbol in the password.");
   }
   return "";
 }
@@ -483,7 +483,7 @@ function PasswordField({
           type={show ? "text" : "password"}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          minLength={12}
+          minLength={14}
           maxLength={128}
           required
           autoComplete="new-password"
@@ -509,7 +509,7 @@ function PasswordField({
           <RefreshCw />
         </button>
       </div>
-      <small className="adm-hint">{t("12–128 characters. Generate a unique password and share it securely — the staff member can change it from their account menu.")}</small>
+      <small className="adm-hint">{t("14–128 characters with upper- and lowercase letters, a number and a symbol. Generate a unique password and share it securely — the staff member can change it from their account menu.")}</small>
     </label>
   );
 }

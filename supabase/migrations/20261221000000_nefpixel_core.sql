@@ -377,10 +377,22 @@ create sequence public.order_number_seq start with 1001 increment by 1;
 
 create or replace function public.next_order_number()
 returns text
-language sql
+language plpgsql
 volatile
+set search_path = ''
 as $$
-  select 'NP-' || to_char(now(), 'YYMM') || '-' || lpad(nextval('public.order_number_seq')::text, 5, '0');
+declare
+  v_code text;
+begin
+  for i in 1..10 loop
+    v_code := 'NP-' || lpad(floor(random() * 10000)::integer::text, 4, '0') || '-' ||
+      upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 10));
+    if not exists (select 1 from public.orders where order_number = v_code) then
+      return v_code;
+    end if;
+  end loop;
+  raise exception 'Could not generate an order number.';
+end;
 $$;
 
 create table public.orders (

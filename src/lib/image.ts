@@ -16,6 +16,9 @@ export interface ProcessedImage {
 }
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 20_000;
+const MAX_IMAGE_PIXELS = 40_000_000;
+const MAX_ANALYSIS_DIMENSION = 2_048;
 const ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/webp", "image/avif", "image/gif", "image/bmp"];
 
 interface Source {
@@ -128,52 +131,73 @@ export async function fileToWebp(
   const quality = options.quality ?? (shape === "product" ? 0.94 : shape === "wide" ? 0.92 : 0.95);
 
   const source = await decode(file);
+  const scratch = document.createElement("canvas");
+  const out = document.createElement("canvas");
   try {
     if (!source.width || !source.height) throw new Error("The image has no dimensions.");
+    if (
+      source.width > MAX_IMAGE_DIMENSION ||
+      source.height > MAX_IMAGE_DIMENSION ||
+      source.width * source.height > MAX_IMAGE_PIXELS
+    ) {
+      throw new Error("Image dimensions are too large. Use an image up to 20,000 pixels per side and 40 megapixels.");
+    }
 
-    // Full-resolution scratch canvas to analyse pixels.
-    const scratch = document.createElement("canvas");
-    scratch.width = source.width;
-    scratch.height = source.height;
-    const sctx = scratch.getContext("2d", { willReadFrequently: true });
+    // Keep analysis memory bounded even when the original is a very large image.
+    const analysisScale = Math.min(1, MAX_ANALYSIS_DIMENSION / Math.max(source.width, source.height));
+    const analysisWidth = Math.max(1, Math.round(source.width * analysisScale));
+    const analysisHeight = Math.max(1, Math.round(source.height * analysisScale));
+    scratch.width = analysisWidth;
+    scratch.height = analysisHeight;
+    const sctx = scratch.getContext("2d", { willReadFrequently: shape === "product" });
     if (!sctx) throw new Error("Your browser blocked image processing.");
-    source.draw(sctx, 0, 0, source.width, source.height);
+    source.draw(sctx, 0, 0, analysisWidth, analysisHeight);
 
-    let region = { x: 0, y: 0, w: source.width, h: source.height };
+    let region = { x: 0, y: 0, w: analysisWidth, h: analysisHeight };
     if (shape === "product") {
       try {
-        const bounds = contentBounds(sctx.getImageData(0, 0, source.width, source.height).data, source.width, source.height);
+        const bounds = contentBounds(sctx.getImageData(0, 0, analysisWidth, analysisHeight).data, analysisWidth, analysisHeight);
         if (bounds && bounds.w > 8 && bounds.h > 8) region = bounds;
       } catch {
         /* keep full frame if pixel access is unavailable */
       }
     }
 
-    const out = document.createElement("canvas");
-    const octx = out.getContext("2d");
-    if (!octx) throw new Error("Your browser blocked image processing.");
-    octx.imageSmoothingEnabled = true;
-    octx.imageSmoothingQuality = "high";
+    const sourceX = region.x;
+    const sourceY = region.y;
+    const sourceWidth = region.w;
+    const sourceHeight = region.h;
+    let outputX = 0;
+    let outputY = 0;
+    let outputWidth: number;
+    let outputHeight: number;
 
     if (shape === "product") {
       const side = Math.max(region.w, region.h);
       const padded = Math.round(side * 1.08);
       const scale = Math.min(1, maxSize / padded);
-      const outSide = Math.max(64, Math.round(padded * scale));
-      out.width = outSide;
-      out.height = outSide;
+      const outputSide = Math.max(64, Math.round(padded * scale));
       const drawW = region.w * scale;
       const drawH = region.h * scale;
-      const dx = (outSide - drawW) / 2;
-      const dy = (outSide - drawH) / 2;
-      octx.drawImage(scratch, region.x, region.y, region.w, region.h, dx, dy, drawW, drawH);
+      outputX = (outputSide - drawW) / 2;
+      outputY = (outputSide - drawH) / 2;
+      outputWidth = drawW;
+      outputHeight = drawH;
+      out.width = outputSide;
+      out.height = outputSide;
     } else {
       const scale = Math.min(1, maxSize / Math.max(region.w, region.h));
-      out.width = Math.max(16, Math.round(region.w * scale));
-      out.height = Math.max(16, Math.round(region.h * scale));
-      octx.drawImage(scratch, region.x, region.y, region.w, region.h, 0, 0, out.width, out.height);
+      outputWidth = Math.max(16, Math.round(region.w * scale));
+      outputHeight = Math.max(16, Math.round(region.h * scale));
+      out.width = outputWidth;
+      out.height = outputHeight;
     }
 
+    const octx = out.getContext("2d");
+    if (!octx) throw new Error("Your browser blocked image processing.");
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = "high";
+    octx.drawImage(scratch, sourceX, sourceY, sourceWidth, sourceHeight, outputX, outputY, outputWidth, outputHeight);
     const blob = await canvasToWebp(out, quality);
     return {
       blob,
@@ -185,6 +209,11 @@ export async function fileToWebp(
     };
   } finally {
     source.cleanup();
+    // Release canvas backing stores promptly, including when encoding fails.
+    scratch.width = 0;
+    scratch.height = 0;
+    out.width = 0;
+    out.height = 0;
   }
 }
 

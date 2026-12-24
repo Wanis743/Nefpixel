@@ -16,3 +16,6 @@ dist-ssr/
 
 # WorkBuddy project metadata (internal notes, not part of the app)
 .workbuddy-ai/
+
+# Supabase CLI local cache / project metadata
+supabase/.temp/

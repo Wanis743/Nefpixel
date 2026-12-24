@@ -27,7 +27,7 @@ const REFRESH_MS = 35_000;
 
 function readLastOrder(): { orderNumber: string; phone: string } | null {
   try {
-    const raw = localStorage.getItem(LAST_ORDER_KEY);
+    const raw = sessionStorage.getItem(LAST_ORDER_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { orderNumber?: unknown; phone?: unknown };
     const orderNumber = String(parsed.orderNumber ?? "").toUpperCase();

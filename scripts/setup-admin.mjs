@@ -36,8 +36,15 @@ if (!url || !serviceKey) {
   console.error("Missing Supabase URL or SUPABASE_SERVICE_ROLE_KEY. Add them to .env.local or the environment.");
   process.exit(1);
 }
-if (!/^https?:\/\//.test(url)) {
-  console.error("VITE_SUPABASE_URL must be your hosted project URL (not the local runtime).");
+let hostedUrl;
+try {
+  hostedUrl = new URL(url);
+} catch {
+  console.error("VITE_SUPABASE_URL must be a valid hosted project URL.");
+  process.exit(1);
+}
+if (hostedUrl.protocol !== "https:" || !hostedUrl.hostname.endsWith(".supabase.co")) {
+  console.error("VITE_SUPABASE_URL must be an HTTPS Supabase hosted project URL (not a local or non-Supabase endpoint).");
   process.exit(1);
 }
 if (!email || !password) {
@@ -48,8 +55,12 @@ if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
   console.error("Enter a valid staff email address.");
   process.exit(1);
 }
-if (password.length < 12 || password.length > 128) {
-  console.error("Staff passwords must be 12–128 characters. Use a unique passphrase or password-manager secret.");
+if (password.length < 14 || password.length > 128) {
+  console.error("Staff passwords must be 14–128 characters. Use a unique passphrase or password-manager secret.");
+  process.exit(1);
+}
+if (!/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
+  console.error("Use upper- and lowercase letters, a number and a symbol in the password.");
   process.exit(1);
 }
 if (password.toLowerCase().includes(email.toLowerCase()) || /^(password|123456|azerty|qwerty)/i.test(password)) {

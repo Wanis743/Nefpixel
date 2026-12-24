@@ -1,4 +1,4 @@
-import { fetchAllRows, requireSupabase, unwrap } from "./supabase";
+import { fetchAllRows, requirePublicSupabase, unwrap } from "./supabase";
 import { isValidEmail, normalizeAlgerianPhone, stripControl } from "./security";
 import {
   mapBrand,
@@ -48,7 +48,7 @@ export interface StorefrontData {
 
 /** Store identity + settings only (used by the sign-in screen and admin shell). */
 export async function fetchPublicSettings(): Promise<StoreSettings> {
-  const res = await requireSupabase().from("store_settings").select("*").eq("id", 1).limit(1);
+  const res = await requirePublicSupabase().from("store_settings").select("*").eq("id", 1).limit(1);
   const row = unwrap(res)?.[0];
   if (!row) throw new Error("Store settings are missing. Run the database seed.");
   return mapSettings(row);
@@ -64,7 +64,7 @@ export const PUBLIC_REVIEW_COLUMNS =
   "id,product_id,author_name,rating,title,body,status,is_verified,created_at";
 
 export async function fetchStorefrontData(): Promise<StorefrontData> {
-  const sb = requireSupabase();
+  const sb = requirePublicSupabase();
   const [
     settingsRes,
     categoriesRes,
@@ -87,9 +87,13 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
         .select(PUBLIC_REVIEW_COLUMNS)
         .eq("status", "approved")
         .order("created_at", { ascending: false }),
+      1000,
+      sb,
     ),
     fetchAllRows<Record<string, unknown>>("cities", (q) =>
       q.select("*").order("wilaya_code", { ascending: true }).order("sort_order", { ascending: true }),
+      1000,
+      sb,
     ),
     sb.rpc("get_bestseller_ids", { p_limit: 12 }),
     sb
@@ -116,6 +120,8 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
       .select(PUBLIC_PRODUCT_COLUMNS)
       .eq("status", "active")
       .order("sort_order", { ascending: true }),
+    1000,
+    sb,
   ).then((rows) =>
     rows
       .map(mapProduct)
@@ -146,7 +152,7 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
 export async function fetchLegalPage(slug: string): Promise<LegalPage | null> {
   const clean = stripControl(slug, 60).toLowerCase();
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(clean)) return null;
-  const res = await requireSupabase()
+  const res = await requirePublicSupabase()
     .from("legal_pages")
     .select("*")
     .eq("slug", clean)
@@ -160,7 +166,7 @@ export async function validatePromotion(
   code: string,
   items: { product_id: string; quantity: number }[],
 ): Promise<PromoValidation> {
-  const sb = requireSupabase();
+  const sb = requirePublicSupabase();
   const cleanCode = stripControl(code, 24).toUpperCase();
   if (!cleanCode) throw new Error("Enter a promo code.");
   const cleanItems = items.slice(0, 25).map((item) => ({
@@ -200,7 +206,7 @@ export interface PlaceOrderInput {
 }
 
 export async function placeOrder(payload: PlaceOrderInput): Promise<PlaceOrderResult> {
-  const sb = requireSupabase();
+  const sb = requirePublicSupabase();
   const { data, error } = await sb.rpc("place_order", { p_payload: payload });
   if (error) throw new Error(error.message);
   const r = (data ?? {}) as Record<string, unknown>;
@@ -220,7 +226,7 @@ export async function placeOrder(payload: PlaceOrderInput): Promise<PlaceOrderRe
 }
 
 export async function trackOrder(orderNumber: string, phone: string): Promise<TrackedOrder | null> {
-  const sb = requireSupabase();
+  const sb = requirePublicSupabase();
   const cleanNumber = stripControl(orderNumber, 32).toUpperCase();
   const cleanPhone = normalizeAlgerianPhone(phone);
   if (!/^NP-[0-9]{4}-[A-Z0-9]{5,10}$/.test(cleanNumber) || !cleanPhone) return null;
@@ -272,7 +278,7 @@ export async function subscribeNewsletter(email: string, locale: Lang, source = 
   const cleanEmail = email.trim().toLowerCase();
   if (!isValidEmail(cleanEmail)) throw new Error("Please enter a valid email address.");
   const cleanSource = ["footer", "checkout", "admin"].includes(source) ? source : "footer";
-  const sb = requireSupabase();
+  const sb = requirePublicSupabase();
   const { error } = await sb.rpc("subscribe_newsletter", {
     p_email: cleanEmail,
     p_locale: locale,
@@ -288,7 +294,7 @@ export async function submitReview(input: {
   title: string;
   body: string;
 }): Promise<void> {
-  const sb = requireSupabase();
+  const sb = requirePublicSupabase();
   const { error } = await sb.rpc("submit_review", {
     p_product_id: input.productId,
     p_author_name: stripControl(input.authorName, 80),

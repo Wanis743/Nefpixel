@@ -105,7 +105,14 @@ export default function App() {
                     </AdminI18nProvider>
                   }
                 >
-                  <Route index element={<Dashboard />} />
+                  <Route
+                    index
+                    element={
+                      <RoleGate min="manager">
+                        <Dashboard />
+                      </RoleGate>
+                    }
+                  />
                   <Route path="orders" element={<Orders />} />
                   <Route path="customers" element={<Customers />} />
                   <Route

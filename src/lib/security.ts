@@ -98,6 +98,66 @@ export function createIdempotencyKey(): string {
   return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+const CHECKOUT_IDEMPOTENCY_STORAGE_KEY = "np-checkout-idempotency";
+
+async function checkoutFingerprint(payload: string): Promise<string> {
+  try {
+    if (typeof crypto !== "undefined" && crypto.subtle) {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+      return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+  } catch {
+    /* restricted contexts may block Web Crypto; use the deterministic fallback */
+  }
+  let left = 0x811c9dc5;
+  let right = 0x9e3779b9;
+  for (let i = 0; i < payload.length; i++) {
+    const code = payload.charCodeAt(i);
+    left = Math.imul(left ^ code, 0x01000193) >>> 0;
+    right = Math.imul(right ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${payload.length.toString(36)}-${left.toString(16)}-${right.toString(16)}`;
+}
+
+/** Reuses the same key only when the submitted order payload is identical. */
+export async function getCheckoutIdempotencyKey(payload: unknown): Promise<string> {
+  const serialized = typeof payload === "string" ? payload : JSON.stringify(payload);
+  if (typeof serialized !== "string") {
+    throw new Error("The checkout request could not be prepared. Please try again.");
+  }
+  const fingerprint = await checkoutFingerprint(serialized);
+  try {
+    const raw = sessionStorage.getItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw) as { fingerprint?: string; key?: string };
+      if (saved.fingerprint === fingerprint && typeof saved.key === "string" && saved.key.length >= 16) {
+        return saved.key;
+      }
+    }
+  } catch {
+    /* session storage may be disabled or contain invalid data */
+  }
+  const key = createIdempotencyKey();
+  try {
+    sessionStorage.setItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY, JSON.stringify({ fingerprint, key }));
+  } catch {
+    /* checkout still works; only reload-safe retry protection is unavailable */
+  }
+  return key;
+}
+
+export function clearCheckoutIdempotencyKey(key?: string): void {
+  if (!key) return;
+  try {
+    const raw = sessionStorage.getItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw) as { key?: string };
+    if (saved.key === key) sessionStorage.removeItem(CHECKOUT_IDEMPOTENCY_STORAGE_KEY);
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
 /**
  * Messages raised deliberately by our SQL functions / Auth that are safe to
  * show to shoppers. Everything else is mapped to a generic message so raw

@@ -148,6 +148,19 @@ export const fetchAllProducts = (): Promise<Product[]> =>
     q.select("*").order("sort_order", { ascending: true }),
   ).then((rows) => rows.map(mapProduct));
 
+export interface ReviewProductName {
+  id: string;
+  name: string;
+}
+
+/** Limited label-only lookup for support staff; does not expose product cost or inventory data. */
+export async function fetchReviewProductNames(): Promise<ReviewProductName[]> {
+  const { data, error } = await requireSupabase().rpc("get_review_product_names");
+  if (error) throw new Error(error.message);
+  const rows = (data ?? []) as Array<{ id: string; name: string }>;
+  return rows.map((row) => ({ id: row.id, name: row.name }));
+}
+
 export const fetchAllCategories = (): Promise<Category[]> =>
   fetchAllRows<Record<string, unknown>>("categories", (q) =>
     q.select("*").order("sort_order", { ascending: true }),

@@ -26,12 +26,29 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const loginFailures = new Map();
 const CORS_HEADERS = {
-  "access-control-allow-origin": "*",
   "access-control-allow-headers":
     "authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, x-client-info, x-retry-count, range, x-upsert, cache-control, x-supabase-api-version, x-region, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
   "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD",
   "access-control-expose-headers": "content-range, content-profile",
+  vary: "Origin",
 };
+
+function localCorsHeaders(req) {
+  const headers = { ...CORS_HEADERS };
+  const origin = req.headers.origin;
+  if (!origin) return headers;
+  try {
+    const parsed = new URL(origin);
+    const isLoopback = parsed.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname) &&
+      !parsed.username && !parsed.password && parsed.origin === origin;
+    if (!isLoopback) return null;
+    headers["access-control-allow-origin"] = origin;
+    return headers;
+  } catch {
+    return null;
+  }
+}
 
 const b64url = (input) =>
   Buffer.from(input).toString("base64url");
@@ -175,7 +192,7 @@ async function jsonBody(req) {
 function sendJson(res, status, body, headers = {}) {
   const text = body === undefined ? "" : JSON.stringify(body);
   res.writeHead(status, {
-    ...CORS_HEADERS,
+    ...(res.__corsHeaders || CORS_HEADERS),
     "content-type": "application/json; charset=utf-8",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
@@ -358,10 +375,17 @@ export async function startLocalSupabase(options = {}) {
         [staff.id, staff.role, staff.name],
       );
     }
+    await db.query(
+      `insert into auth.mfa_factors (user_id, factor_type, status)
+       select p.id, 'totp', 'verified'
+         from public.profiles p
+        where p.is_active and p.role in ('owner', 'admin', 'manager', 'support')
+          and not exists (select 1 from auth.mfa_factors f where f.user_id = p.id and f.factor_type = 'totp' and f.status = 'verified')`,
+    );
   } else {
     // Existing local database: keep data, apply only new migrations.
     await db.exec(
-      "alter table auth.users add column if not exists raw_app_meta_data jsonb not null default '{}'::jsonb;",
+      "alter table auth.users add column if not exists raw_app_meta_data jsonb not null default '{}'::jsonb; alter table auth.mfa_factors add column if not exists factor_type text not null default 'totp';",
     );
     await ensureMigrationTable();
     const appliedRows = await db.query("select filename from local_runtime.schema_migrations");
@@ -381,6 +405,13 @@ export async function startLocalSupabase(options = {}) {
       await applyMigration(file);
     }
     // Tag existing local demo staff so future guard triggers recognise them.
+    await db.query(
+      `insert into auth.mfa_factors (user_id, factor_type, status)
+       select p.id, 'totp', 'verified'
+         from public.profiles p
+        where p.is_active and p.role in ('owner', 'admin', 'manager', 'support')
+          and not exists (select 1 from auth.mfa_factors f where f.user_id = p.id and f.factor_type = 'totp' and f.status = 'verified')`,
+    );
     await db.query(
       `update auth.users u
           set raw_app_meta_data = jsonb_build_object('nefpixel_role', p.role)
@@ -495,7 +526,7 @@ export async function startLocalSupabase(options = {}) {
   async function sessionForUser(user) {
     const expiresIn = 3600;
     const accessToken = issueToken(
-      { sub: user.id, email: user.email, role: "authenticated", aud: "authenticated", typ: "access" },
+      { sub: user.id, email: user.email, role: "authenticated", aud: "authenticated", typ: "access", iss: "nefpixel-local-dev", aal: "aal2" },
       expiresIn,
     );
     const refreshToken = issueToken(
@@ -521,14 +552,14 @@ export async function startLocalSupabase(options = {}) {
     if (!payload || payload.typ !== "access") {
       throw new HttpError(401, "PGRST301", "JWT expired or invalid");
     }
-    return { role: "authenticated", sub: payload.sub, email: payload.email || null, ip };
+    return { role: "authenticated", sub: payload.sub, email: payload.email || null, aal: payload.aal || "aal1", ip };
   }
 
   async function withRole(ctx, fn) {
     return db.transaction(async (tx) => {
       await tx.exec(`set local role ${ctx.role === "authenticated" ? "authenticated" : "anon"}`);
       await tx.query("select set_config('request.jwt.claims', $1, true)", [
-        JSON.stringify({ sub: ctx.sub, email: ctx.email, role: ctx.role, aud: ctx.role }),
+        JSON.stringify({ sub: ctx.sub, email: ctx.email, role: ctx.role, aud: ctx.role, aal: ctx.aal || "aal1" }),
       ]);
       // Mirrors the request.headers GUC that PostgREST exposes on hosted Supabase,
       // so database rate limits key on the caller's IP.
@@ -630,8 +661,32 @@ export async function startLocalSupabase(options = {}) {
       return sendJson(res, 400, { error: "unsupported_grant_type", error_description: "Unsupported grant type" });
     }
     if (req.method === "POST" && pathname === "/logout") {
-      res.writeHead(204, { ...CORS_HEADERS, "cache-control": "no-store" });
+      res.writeHead(204, { ...(res.__corsHeaders || CORS_HEADERS), "cache-control": "no-store" });
       return res.end();
+    }
+    if (req.method === "PUT" && pathname === "/user") {
+      const header = req.headers.authorization || "";
+      const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+      const payload = verifyToken(token);
+      if (!payload || payload.typ !== "access" || !payload.sub) {
+        return sendJson(res, 401, { code: 401, message: "Invalid JWT", error: "invalid_token" });
+      }
+      const body = await jsonBody(req);
+      const currentPassword = String(body.current_password ?? body.currentPassword ?? "");
+      const nextPassword = body.password;
+      if (!currentPassword || typeof nextPassword !== "string" || nextPassword.length < 14 || nextPassword.length > 128) {
+        return sendJson(res, 400, { code: 400, message: "Current password and a 14–128 character password are required." });
+      }
+      if (!/[a-z]/.test(nextPassword) || !/[A-Z]/.test(nextPassword) || !/[0-9]/.test(nextPassword) || !/[^A-Za-z0-9]/.test(nextPassword)) {
+        return sendJson(res, 400, { code: 400, message: "Use upper- and lowercase letters, a number and a symbol in the password." });
+      }
+      const account = await db.query("select encrypted_password from auth.users where id = $1", [payload.sub]);
+      const row = account.rows[0];
+      if (!row?.encrypted_password || !verifyPassword(currentPassword, row.encrypted_password)) {
+        return sendJson(res, 400, { code: 400, message: "Current password is incorrect." });
+      }
+      await db.query("update auth.users set encrypted_password = $2, updated_at = now() where id = $1", [payload.sub, hashPassword(nextPassword)]);
+      return sendJson(res, 200, { user: await userFromId(payload.sub) });
     }
     if (req.method === "GET" && pathname === "/user") {
       const header = req.headers.authorization || "";
@@ -663,7 +718,7 @@ export async function startLocalSupabase(options = {}) {
     const body = (await jsonBody(req)) || {};
     const params = [];
     const args = [];
-    if (process.env.DEBUG_LOCAL) console.log("[rpc]", name, JSON.stringify(body), JSON.stringify(meta));
+    if (process.env.DEBUG_LOCAL) console.log("[rpc]", name, "arguments:", Object.keys(body).sort().join(", "));
     (meta.proargnames || []).forEach((argName, index) => {
       if (!(argName in body) || body[argName] === undefined) return;
       const value = body[argName];
@@ -673,7 +728,7 @@ export async function startLocalSupabase(options = {}) {
       args.push(`${quoteIdent(argName)} => $${params.length}::${meta.types[index]}`);
     });
     const rpcSql = `select public.${quoteIdent(name)}(${args.join(", ")}) as result`;
-    if (process.env.DEBUG_LOCAL) console.log("[rpc-sql]", rpcSql, JSON.stringify(params));
+    if (process.env.DEBUG_LOCAL) console.log("[rpc-sql]", name, "parameter count:", params.length);
     const data = await withRole(ctx, async (tx) => {
       const result = await tx.query(rpcSql, params);
       return result.rows[0]?.result ?? null;
@@ -758,7 +813,7 @@ export async function startLocalSupabase(options = {}) {
         return result.rows;
       });
       if (!wantsRepresentation) {
-        res.writeHead(201, CORS_HEADERS);
+        res.writeHead(201, res.__corsHeaders || CORS_HEADERS);
         return res.end();
       }
       return sendJson(res, 201, data);
@@ -783,7 +838,7 @@ export async function startLocalSupabase(options = {}) {
         return result.rows;
       });
       if (!wantsRepresentation) {
-        res.writeHead(204, CORS_HEADERS);
+        res.writeHead(204, res.__corsHeaders || CORS_HEADERS);
         return res.end();
       }
       return sendJson(res, 200, data);
@@ -800,7 +855,7 @@ export async function startLocalSupabase(options = {}) {
         return result.rows;
       });
       if (!wantsRepresentation) {
-        res.writeHead(204, CORS_HEADERS);
+        res.writeHead(204, res.__corsHeaders || CORS_HEADERS);
         return res.end();
       }
       return sendJson(res, 200, data);
@@ -858,7 +913,7 @@ export async function startLocalSupabase(options = {}) {
       if (!fs.existsSync(full)) return sendJson(res, 404, { statusCode: "404", error: "not_found", message: "Object not found" });
       const data = fs.readFileSync(full);
       res.writeHead(200, {
-        ...CORS_HEADERS,
+        ...(res.__corsHeaders || CORS_HEADERS),
         "content-type": MIME_BY_EXT[path.extname(full).toLowerCase()] || "application/octet-stream",
         "content-length": data.length,
         "cache-control": "public, max-age=31536000, immutable",
@@ -922,10 +977,16 @@ export async function startLocalSupabase(options = {}) {
   async function handleStaffFunction(req, res, url) {
     const ctx = authContext(req, url);
     if (ctx.role !== "authenticated" || !ctx.sub) return sendJson(res, 401, { error: "Sign in required." });
-    const callerRes = await db.query("select id, role, is_active from public.profiles where id = $1", [ctx.sub]);
+    const ownerCheck = await withRole(ctx, (tx) => tx.query("select public.is_owner() as allowed"));
+    if (ownerCheck.rows[0]?.allowed !== true) {
+      return sendJson(res, 403, { error: "An active owner session with verified staff assurance is required." });
+    }
+    const callerRes = await withRole(ctx, (tx) =>
+      tx.query("select id, role, is_active from public.profiles where id = $1", [ctx.sub]),
+    );
     const caller = callerRes.rows[0];
     if (!caller || !caller.is_active || caller.role !== "owner") {
-      return sendJson(res, 403, { error: "Only the owner can manage staff accounts." });
+      return sendJson(res, 403, { error: "Only the verified owner can manage staff accounts." });
     }
     if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." });
     const body = await jsonBody(req);
@@ -934,9 +995,11 @@ export async function startLocalSupabase(options = {}) {
     const clean = (value, max) => String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
     const emailOk = (value) => value.length <= 254 && /^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$/.test(value);
     const passwordProblem = (pw) => {
-      if (typeof pw !== "string" || pw.length < 12 || pw.length > 128) return "Staff passwords must be 12–128 characters.";
+      if (typeof pw !== "string" || pw.length < 14 || pw.length > 128) return "Staff passwords must be 14–128 characters.";
       if (/^(password|123456|azerty|qwerty|admin|welcome)/i.test(pw)) return "Choose a less predictable password.";
-      if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return "Use at least one letter and one number in the password.";
+      if (!/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/[0-9]/.test(pw) || !/[^A-Za-z0-9]/.test(pw)) {
+        return "Use upper- and lowercase letters, a number and a symbol in the password.";
+      }
       return "";
     };
     const toAccount = (row) => ({
@@ -978,6 +1041,12 @@ export async function startLocalSupabase(options = {}) {
         const updated = await db.query(
           "update public.profiles set full_name = $2, role = $3, is_active = true, updated_at = now() where id = $1 returning *",
           [id, fullName, role],
+        );
+        if (!updated.rows[0]) throw new Error("The new staff profile could not be verified.");
+        // The offline runtime emulates a locally verified factor; production uses real TOTP.
+        await db.query(
+          "insert into auth.mfa_factors (user_id, factor_type, status) values ($1, 'totp', 'verified') on conflict do nothing",
+          [id],
         );
         return sendJson(res, 200, { account: toAccount(updated.rows[0]) });
       }
@@ -1041,8 +1110,12 @@ export async function startLocalSupabase(options = {}) {
 
   const server = http.createServer(async (req, res) => {
     try {
+      res.__corsHeaders = localCorsHeaders(req);
+      if (!res.__corsHeaders) {
+        return sendJson(res, 403, { error: "This local development endpoint only accepts loopback browser origins." });
+      }
       if (req.method === "OPTIONS") {
-        res.writeHead(204, CORS_HEADERS);
+        res.writeHead(204, { ...res.__corsHeaders, "cache-control": "no-store" });
         return res.end();
       }
       const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);

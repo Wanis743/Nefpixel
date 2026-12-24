@@ -285,7 +285,7 @@ begin
   -- 40 bits of randomness instead of a predictable sequence, so order numbers
   -- cannot be enumerated even before the phone factor is checked.
   for i in 1..10 loop
-    v_code := 'NP-' || to_char(now(), 'YYMM') || '-' ||
+    v_code := 'NP-' || lpad(floor(random() * 10000)::integer::text, 4, '0') || '-' ||
       upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 10));
     if not exists (select 1 from public.orders where order_number = v_code) then
       return v_code;

@@ -46,7 +46,7 @@ interface NavItem {
 const SECTIONS: { title: string; items: NavItem[] }[] = [
   {
     title: "Overview",
-    items: [{ to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true, min: "staff" }],
+    items: [{ to: "/admin", label: "Dashboard", icon: LayoutDashboard, end: true, min: "manager" }],
   },
   {
     title: "Commerce",
@@ -231,6 +231,7 @@ function AccountDrawer({
 }) {
   const { profile } = useAdminAuth();
   const toast = useToast();
+  const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [passwordError, setPasswordError] = useState("");
@@ -262,6 +263,7 @@ function AccountDrawer({
 
   useEffect(() => {
     if (!open) return;
+    setCurrentPassword("");
     setPassword("");
     setConfirm("");
     setPasswordError("");
@@ -275,8 +277,16 @@ function AccountDrawer({
   async function changePassword(e: FormEvent) {
     e.preventDefault();
     setPasswordError("");
-    if (password.length < 12 || password.length > 128) {
-      setPasswordError(t("Use 12–128 characters for the new password."));
+    if (!currentPassword) {
+      setPasswordError(t("Enter your current password to confirm this change."));
+      return;
+    }
+    if (password.length < 14 || password.length > 128) {
+      setPasswordError(t("Use 14–128 characters for the new password."));
+      return;
+    }
+    if (!/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
+      setPasswordError(t("Use upper- and lowercase letters, a number and a symbol in the password."));
       return;
     }
     if (password !== confirm) {
@@ -286,13 +296,14 @@ function AccountDrawer({
     setPasswordBusy(true);
     try {
       const sb = requireSupabase();
-      const { error } = await sb.auth.updateUser({ password });
+      const { error } = await sb.auth.updateUser({ password, current_password: currentPassword });
       if (error) throw new Error(error.message);
       try {
         await sb.auth.signOut({ scope: "others" });
       } catch {
         /* other sessions will expire on their own */
       }
+      setCurrentPassword("");
       setPassword("");
       setConfirm("");
       toast.push(t("Password updated. Other sessions were signed out."));
@@ -364,22 +375,6 @@ function AccountDrawer({
     setMfaError("");
   }
 
-  async function disableMfa() {
-    if (!verifiedFactor) return;
-    setMfaBusy(true);
-    setMfaError("");
-    try {
-      const { error } = await requireSupabase().auth.mfa.unenroll({ factorId: verifiedFactor.id });
-      if (error) throw new Error(error.message);
-      await loadFactors();
-      toast.push(t("Two-step verification disabled."));
-    } catch (err) {
-      setMfaError(errorMessage(err));
-    } finally {
-      setMfaBusy(false);
-    }
-  }
-
   return (
     <Drawer open={open} onClose={onClose} title={t("Account")} subtitle={profile?.email ?? undefined}>
       <div className="adm-detail">
@@ -392,13 +387,24 @@ function AccountDrawer({
           <h4>{t("Change password")}</h4>
           <form className="adm-form" onSubmit={changePassword}>
             <label>
+              {t("Current password")}<input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+                maxLength={128}
+                dir="ltr"
+                required
+              />
+            </label>
+            <label>
               {t("New password")}<div className="adm-password-row">
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete="new-password"
-                  minLength={12}
+                  minLength={14}
                   maxLength={128}
                   dir="ltr"
                   required
@@ -424,13 +430,13 @@ function AccountDrawer({
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 autoComplete="new-password"
-                minLength={12}
+                minLength={14}
                 maxLength={128}
                 dir="ltr"
                 required
               />
             </label>
-            <small className="adm-hint">{t("12–128 characters. Changing the password signs out your other sessions.")}</small>
+            <small className="adm-hint">{t("14–128 characters, including upper- and lowercase letters, a number and a symbol. Changing the password signs out your other sessions.")}</small>
             {passwordError && (
               <p className="adm-form-error" role="alert">
                 {passwordError}
@@ -500,16 +506,14 @@ function AccountDrawer({
                   {mfaError}
                 </p>
               )}
-              <div>
-                <button type="button" className="adm-btn ghost sm danger-text" onClick={() => void disableMfa()} disabled={mfaBusy}>
-                  {mfaBusy ? t("Disabling…") : t("Disable two-step verification")}
-                </button>
-              </div>
+              <p className="adm-hint">
+                {t("For security, an enrolled authenticator cannot be removed from this screen. Contact the account owner if you lose access to your device.")}
+              </p>
             </div>
           ) : (
             <div className="adm-stack">
               <p className="adm-hint">
-                {t("Add a 6-digit code from an authenticator app on top of your password. Strongly recommended for owners and admins.")}</p>
+                {t("A verified authenticator app is required for every staff account before accessing the operations workspace.")}</p>
               {mfaError && (
                 <p className="adm-form-error" role="alert">
                   {mfaError}

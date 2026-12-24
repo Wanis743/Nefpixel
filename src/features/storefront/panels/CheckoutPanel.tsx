@@ -4,12 +4,13 @@ import { ArrowRight, Check, Download, LockKeyhole, ShieldCheck, ShoppingBag, Tag
 import { useStorefront } from "../StorefrontContext";
 import DeliveryFields from "../DeliveryFields";
 import { useToast } from "../../../components/Toast";
-import { placeOrder } from "../../../lib/storefrontApi";
+import { placeOrder, type PlaceOrderInput } from "../../../lib/storefrontApi";
 import type { PaymentMethod, PlaceOrderResult } from "../../../lib/types";
 import { errorMessage } from "../../../lib/supabase";
 import { slugify } from "../../../lib/format";
 import {
-  createIdempotencyKey,
+  clearCheckoutIdempotencyKey,
+  getCheckoutIdempotencyKey,
   isValidEmail,
   normalizeAlgerianPhone,
   stripControl,
@@ -65,9 +66,7 @@ export default function CheckoutPanel() {
   const [promoInput, setPromoInput] = useState("");
   const [formError, setFormError] = useState("");
   const [result, setResult] = useState<PlaceOrderResult | null>(null);
-  // Kept for the lifetime of the checkout panel so retries after a dropped
-  // response return the same order instead of creating a duplicate.
-  const [idempotencyKey] = useState(() => createIdempotencyKey());
+  const [preparingOrder, setPreparingOrder] = useState(false);
 
   useEffect(() => {
     if (!enabledMethods.includes(paymentMethod) && enabledMethods.length) {
@@ -78,13 +77,14 @@ export default function CheckoutPanel() {
 
   const mutation = useMutation({
     mutationFn: placeOrder,
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
+      clearCheckoutIdempotencyKey(variables.idempotency_key);
       setResult(data);
       // Remember the reference on this device so the tracking page can prefill it.
       try {
         const cleanPhone = normalizeAlgerianPhone(phone);
         if (cleanPhone) {
-          localStorage.setItem("np-last-order", JSON.stringify({ orderNumber: data.orderNumber, phone: cleanPhone }));
+          sessionStorage.setItem("np-last-order", JSON.stringify({ orderNumber: data.orderNumber, phone: cleanPhone }));
         }
       } catch {
         /* storage can be unavailable in private mode */
@@ -216,9 +216,9 @@ export default function CheckoutPanel() {
     return "";
   }
 
-  function submit(e: FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault();
-    if (mutation.isPending) return;
+    if (mutation.isPending || preparingOrder) return;
     const problem = validate();
     if (problem) {
       setFormError(problem);
@@ -226,7 +226,8 @@ export default function CheckoutPanel() {
       return;
     }
     setFormError("");
-    mutation.mutate({
+    setPreparingOrder(true);
+    const payload: PlaceOrderInput = {
       customer: {
         full_name: stripControl(fullName, 120),
         phone: normalizedPhone,
@@ -242,8 +243,17 @@ export default function CheckoutPanel() {
       promo_code: promo?.valid ? promo.code ?? promoCode : null,
       payment_method: paymentMethod,
       notes: stripControl(notes, 500) || undefined,
-      idempotency_key: idempotencyKey,
-    });
+    };
+    try {
+      const idempotencyKey = await getCheckoutIdempotencyKey(payload);
+      mutation.mutate({ ...payload, idempotency_key: idempotencyKey });
+    } catch (err) {
+      const message = errorMessage(err);
+      setFormError(message);
+      toast.push(message, "error");
+    } finally {
+      setPreparingOrder(false);
+    }
   }
 
   function downloadSummary() {
@@ -465,8 +475,8 @@ export default function CheckoutPanel() {
           {formError}
         </p>
       )}
-      <button type="submit" className="cta" disabled={mutation.isPending || !enabledMethods.length} aria-busy={mutation.isPending}>
-        {mutation.isPending
+      <button type="submit" className="cta" disabled={mutation.isPending || preparingOrder || !enabledMethods.length} aria-busy={mutation.isPending || preparingOrder}>
+        {preparingOrder ? t("Préparation…", "Preparing…", "جارٍ التحضير…") : mutation.isPending
           ? t("Envoi en cours…", "Placing order…", "جارٍ إرسال الطلب…")
           : t("Confirmer la commande", "Place order", "تأكيد الطلب")}
         <ArrowRight className="dir" />

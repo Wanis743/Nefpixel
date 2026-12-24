@@ -51,8 +51,10 @@ function escapeHtml(value: string): string {
 }
 
 function csvCell(value: unknown): string {
-  const text = String(value ?? "");
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const raw = String(value ?? "");
+  // Spreadsheet cells beginning with formula operators can execute on open.
+  const text = typeof value === "string" && /^[\u0000-\u0020]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 function downloadFile(filename: string, content: string, type: string) {
@@ -224,6 +226,8 @@ export default function Orders() {
       toast.push(t("Allow pop-ups to print the invoice."), "error");
       return;
     }
+    // The generated invoice contains customer data; isolate it from the opener.
+    try { win.opener = null; } catch { /* browser may make opener read-only */ }
     const rows = items
       .map(
         (item) => `<tr><td>${escapeHtml(item.productName)}<br><small>${escapeHtml(item.productBrand)} · ${escapeHtml(item.productSku)}</small></td><td class="num">${item.quantity}</td><td class="num">${formatMoney(item.unitPrice, adminLang())}</td><td class="num">${formatMoney(item.lineTotal, adminLang())}</td></tr>`,
@@ -232,7 +236,7 @@ export default function Orders() {
     const contact = [settings?.contactPhone, settings?.contactEmail].filter(Boolean).map((value) => escapeHtml(value ?? "")).join(" · ");
     const lang = adminLang();
     const rtl = adminDir(lang) === "rtl";
-    const html = `<!doctype html><html lang="${lang}" dir="${rtl ? "rtl" : "ltr"}"><head><meta charset="utf-8"><title>${escapeHtml(t("Invoice {number}", { number: order.orderNumber }))}</title>
+    const html = `<!doctype html><html lang="${lang}" dir="${rtl ? "rtl" : "ltr"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><title>${escapeHtml(t("Invoice {number}", { number: order.orderNumber }))}</title>
 <style>
   * { box-sizing: border-box; }
   body { font: 13px/1.55 Arial, sans-serif; color: #101014; margin: 32px; }
@@ -266,10 +270,11 @@ export default function Orders() {
 </div>
 ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order.notes)}</p>` : ""}
 <footer>${escapeHtml(t("Status: {status}", { status: ORDER_STATUS_LABEL[order.status] }))}${order.carrier || order.trackingNumber ? ` · ${escapeHtml(order.carrier)} ${escapeHtml(order.trackingNumber)}` : ""} · ${escapeHtml(t("Generated {date}", { date: formatDateTime(new Date().toISOString(), adminLang()) }))}</footer>
-<script>window.onload = function () { window.focus(); window.print(); };</script>
 </body></html>`;
     win.document.write(html);
     win.document.close();
+    win.focus();
+    win.print();
   }
 
   const header = (

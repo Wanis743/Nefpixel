@@ -9,18 +9,46 @@
 //   { action: "update", userId, fullName?, role?, isActive?, password? }
 //   { action: "delete", userId }
 
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+function configuredAllowedOrigins(): Set<string> {
+  const raw = (globalThis as { Deno?: { env: { get: (key: string) => string | undefined } } }).Deno?.env.get("STAFF_ADMIN_ALLOWED_ORIGINS") || "";
+  const origins = new Set<string>();
+  for (const candidate of raw.split(",").map((value) => value.trim()).filter(Boolean)) {
+    try {
+      const parsed = new URL(candidate);
+      const safeProtocol = parsed.protocol === "https:" ||
+        (parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname));
+      if (safeProtocol && parsed.origin === candidate && !parsed.username && !parsed.password) origins.add(parsed.origin);
+    } catch {
+      // Invalid origin entries are ignored; an empty allowlist denies browser origins.
+    }
+  }
+  return origins;
+}
+
+function requestOriginAllowed(req: Request): boolean {
+  const origin = req.headers.get("Origin");
+  if (!origin) return true; // Non-browser clients still require a verified owner JWT.
+  return configuredAllowedOrigins().has(origin);
+}
+
+function corsHeaders(req: Request): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Max-Age": "600",
+    "Vary": "Origin",
+  };
+  const origin = req.headers.get("Origin");
+  if (origin && requestOriginAllowed(req)) headers["Access-Control-Allow-Origin"] = origin;
+  return headers;
+}
 
 const ROLES = ["support", "manager", "admin", "owner"];
 
-function json(status: number, body: unknown): Response {
+function json(req: Request, status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    headers: { ...corsHeaders(req), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", Pragma: "no-cache", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" },
   });
 }
 
@@ -35,9 +63,11 @@ const emailOk = (value: string): boolean =>
   value.length <= 254 && /^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$/.test(value);
 
 function passwordProblem(pw: unknown): string {
-  if (typeof pw !== "string" || pw.length < 12 || pw.length > 128) return "Staff passwords must be 12–128 characters.";
+  if (typeof pw !== "string" || pw.length < 14 || pw.length > 128) return "Staff passwords must be 14–128 characters.";
   if (/^(password|123456|azerty|qwerty|admin|welcome)/i.test(pw)) return "Choose a less predictable password.";
-  if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return "Use at least one letter and one number in the password.";
+  if (!/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/[0-9]/.test(pw) || !/[^A-Za-z0-9]/.test(pw)) {
+    return "Use upper- and lowercase letters, a number and a symbol in the password.";
+  }
   return "";
 }
 
@@ -68,8 +98,14 @@ interface ProfileRow {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
-  if (req.method !== "POST") return json(405, { error: "Method not allowed." });
+  if (!requestOriginAllowed(req)) {
+    return new Response(null, { status: 403, headers: { Vary: "Origin", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" } });
+  }
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(req) });
+  if (req.method !== "POST") return json(req, 405, { error: "Method not allowed." });
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get("Content-Type") || "")) {
+    return json(req, 415, { error: "Content-Type must be application/json." });
+  }
 
   const supabaseUrl = env("SUPABASE_URL").replace(/\/$/, "");
   const serviceKey = env("SUPABASE_SERVICE_ROLE_KEY");
@@ -77,14 +113,26 @@ Deno.serve(async (req: Request) => {
 
   const authHeader = req.headers.get("Authorization") || "";
   const token = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
-  if (!token) return json(401, { error: "Sign in required." });
+  if (!token) return json(req, 401, { error: "Sign in required." });
 
   // 1. Verify the caller's JWT with GoTrue (never trust unverified claims).
   const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
     headers: { Authorization: `Bearer ${token}`, apikey: anonKey },
   });
-  if (!userRes.ok) return json(401, { error: "Your session has expired. Please sign in again." });
+  if (!userRes.ok) return json(req, 401, { error: "Your session has expired. Please sign in again." });
   const caller = (await userRes.json()) as AuthUser;
+
+  // Check role and mandatory AAL2/TOTP assurance using the caller JWT, not service credentials.
+  const ownerCheckRes = await fetch(`${supabaseUrl}/rest/v1/rpc/is_owner`, {
+    headers: { Authorization: `Bearer ${token}`, apikey: anonKey },
+  });
+  if (!ownerCheckRes.ok) {
+    return json(req, 502, { error: "The owner assurance check could not be completed. Please try again." });
+  }
+  const ownerCheck = await ownerCheckRes.json().catch(() => false);
+  if (ownerCheck !== true) {
+    return json(req, 403, { error: "An active owner session with the required verification is needed." });
+  }
 
   const serviceHeaders = {
     apikey: serviceKey,
@@ -101,17 +149,28 @@ Deno.serve(async (req: Request) => {
 
   // 2. The caller must be an active owner.
   const callerProfileRes = await rest(`profiles?id=eq.${encodeURIComponent(caller.id)}&select=*`);
-  const callerProfiles = callerProfileRes.ok ? ((await callerProfileRes.json()) as ProfileRow[]) : [];
+  if (!callerProfileRes.ok) {
+    return json(req, 502, { error: "The staff authorization check could not be completed. Please try again." });
+  }
+  const callerProfiles = (await callerProfileRes.json()) as ProfileRow[];
   const callerProfile = callerProfiles[0];
   if (!callerProfile || !callerProfile.is_active || callerProfile.role !== "owner") {
-    return json(403, { error: "Only the owner can manage staff accounts." });
+    return json(req, 403, { error: "Only the owner can manage staff accounts." });
   }
 
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const rawBody = await req.text();
+    if (new TextEncoder().encode(rawBody).byteLength > 16 * 1024) {
+      return json(req, 413, { error: "Request body is too large." });
+    }
+    const parsed = JSON.parse(rawBody) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return json(req, 400, { error: "Invalid request body." });
+    }
+    body = parsed as Record<string, unknown>;
   } catch {
-    return json(400, { error: "Invalid request body." });
+    return json(req, 400, { error: "Invalid request body." });
   }
   const action = String(body.action || "");
 
@@ -133,11 +192,13 @@ Deno.serve(async (req: Request) => {
       const res = await fetch(`${supabaseUrl}/auth/v1/admin/users?page=${page}&per_page=1000`, {
         headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
       });
-      if (!res.ok) break;
+      if (!res.ok) throw new Error("Auth user listing failed.");
       const data = (await res.json()) as { users?: AuthUser[] };
-      const users = data.users || [];
+      if (!Array.isArray(data.users)) throw new Error("Auth user listing returned an invalid response.");
+      const users = data.users;
       for (const user of users) map.set(user.id, user);
       if (users.length < 1000) break;
+      if (page === 20) throw new Error("Auth user listing exceeded the safe pagination limit.");
     }
     return map;
   }
@@ -154,8 +215,11 @@ Deno.serve(async (req: Request) => {
         rest("profiles?select=*&order=created_at.asc"),
         listAuthUsers(),
       ]);
-      const profiles = profilesRes.ok ? ((await profilesRes.json()) as ProfileRow[]) : [];
-      return json(200, { accounts: profiles.map((row) => toAccount(row, users.get(row.id))) });
+      if (!profilesRes.ok) {
+        return json(req, 502, { error: "Staff profiles could not be loaded. Please try again." });
+      }
+      const profiles = (await profilesRes.json()) as ProfileRow[];
+      return json(req, 200, { accounts: profiles.map((row) => toAccount(row, users.get(row.id))) });
     }
 
     if (action === "create") {
@@ -163,11 +227,11 @@ Deno.serve(async (req: Request) => {
       const fullName = clean(body.fullName, 120);
       const role = String(body.role || "");
       const password = body.password;
-      if (!emailOk(email)) return json(400, { error: "Enter a valid work email address." });
-      if (fullName.length < 2) return json(400, { error: "Enter the staff member’s full name." });
-      if (!ROLES.includes(role)) return json(400, { error: "Invalid role." });
+      if (!emailOk(email)) return json(req, 400, { error: "Enter a valid work email address." });
+      if (fullName.length < 2) return json(req, 400, { error: "Enter the staff member’s full name." });
+      if (!ROLES.includes(role)) return json(req, 400, { error: "Invalid role." });
       const pwProblem = passwordProblem(password);
-      if (pwProblem) return json(400, { error: pwProblem });
+      if (pwProblem) return json(req, 400, { error: pwProblem });
 
       const createRes = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
         method: "POST",
@@ -184,9 +248,9 @@ Deno.serve(async (req: Request) => {
       if (!createRes.ok || !created.id) {
         const msg = String(created.msg || created.message || "");
         if (/already|registered|exists/i.test(msg)) {
-          return json(409, { error: "A staff account with this email already exists." });
+          return json(req, 409, { error: "A staff account with this email already exists." });
         }
-        return json(400, { error: "The staff account could not be created. Check the email and password." });
+        return json(req, 400, { error: "The staff account could not be created. Check the email and password." });
       }
 
       // The auth trigger normally creates the profile; upsert keeps it robust.
@@ -200,52 +264,79 @@ Deno.serve(async (req: Request) => {
           method: "DELETE",
           headers: serviceHeaders,
         }).catch(() => undefined);
-        return json(500, { error: "The staff profile could not be created. Please try again." });
+        return json(req, 500, { error: "The staff profile could not be created. Please try again." });
       }
       const profileRows = (await profileRes.json()) as ProfileRow[];
-      return json(200, { account: toAccount(profileRows[0], created) });
+      if (!profileRows[0]) {
+        await fetch(`${supabaseUrl}/auth/v1/admin/users/${created.id}`, {
+          method: "DELETE",
+          headers: serviceHeaders,
+        }).catch(() => undefined);
+        return json(req, 502, { error: "The staff profile could not be verified. The new sign-in account was rolled back where possible." });
+      }
+      return json(req, 200, { account: toAccount(profileRows[0], created) });
     }
 
     if (action === "update") {
       const userId = String(body.userId || "");
-      if (!/^[0-9a-f-]{36}$/i.test(userId)) return json(400, { error: "Invalid staff account." });
+      if (!/^[0-9a-f-]{36}$/i.test(userId)) return json(req, 400, { error: "Invalid staff account." });
       const targetRes = await rest(`profiles?id=eq.${encodeURIComponent(userId)}&select=*`);
-      const target = targetRes.ok ? ((await targetRes.json()) as ProfileRow[])[0] : undefined;
-      if (!target) return json(404, { error: "Profile not found." });
+      if (!targetRes.ok) {
+        return json(req, 502, { error: "The target staff profile could not be loaded. Please try again." });
+      }
+      const target = ((await targetRes.json()) as ProfileRow[])[0];
+      if (!target) return json(req, 404, { error: "Profile not found." });
 
       const nextRole = body.role === undefined ? target.role : String(body.role);
       const nextActive = body.isActive === undefined ? target.is_active : Boolean(body.isActive);
       const nextName = body.fullName === undefined ? target.full_name || "" : clean(body.fullName, 120);
-      if (!ROLES.includes(nextRole)) return json(400, { error: "Invalid role." });
-      if (nextName.length < 2) return json(400, { error: "Enter the staff member’s full name." });
+      if (!ROLES.includes(nextRole)) return json(req, 400, { error: "Invalid role." });
+      if (nextName.length < 2) return json(req, 400, { error: "Enter the staff member’s full name." });
       if (userId === caller.id && (nextRole !== target.role || !nextActive)) {
-        return json(400, { error: "You cannot change your own role or deactivate your own account." });
+        return json(req, 400, { error: "You cannot change your own role or deactivate your own account." });
       }
       if (target.role === "owner" && target.is_active && (nextRole !== "owner" || !nextActive)) {
         if ((await countActiveOwners()) <= 1) {
-          return json(400, { error: "The store must keep at least one active owner." });
+          return json(req, 400, { error: "The store must keep at least one active owner." });
         }
       }
 
       let password: string | undefined;
       if (body.password !== undefined && body.password !== null && body.password !== "") {
         const pwProblem = passwordProblem(body.password);
-        if (pwProblem) return json(400, { error: pwProblem });
+        if (pwProblem) return json(req, 400, { error: pwProblem });
         password = String(body.password);
       }
 
       const userRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}`, {
         headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
       });
-      const authUser = userRes.ok ? ((await userRes.json()) as AuthUser) : null;
-      const appMetadata = { ...(authUser?.app_metadata || {}), nefpixel_role: nextRole };
+      if (!userRes.ok) {
+        return json(req, 502, { error: "The sign-in account could not be loaded. Please try again." });
+      }
+      const authUser = (await userRes.json()) as AuthUser;
+      const appMetadata = { ...(authUser.app_metadata || {}), nefpixel_role: nextRole };
 
       const authUpdate: Record<string, unknown> = {
         app_metadata: appMetadata,
-        user_metadata: { ...(authUser?.user_metadata || {}), full_name: nextName },
+        user_metadata: { ...(authUser.user_metadata || {}), full_name: nextName },
         ban_duration: nextActive ? "none" : "876000h",
       };
       if (password) authUpdate.password = password;
+
+      // Commit the authoritative profile first. Never report success when this write fails.
+      const profileRes = await rest(`profiles?id=eq.${encodeURIComponent(userId)}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ role: nextRole, is_active: nextActive, full_name: nextName }),
+      });
+      if (!profileRes.ok) {
+        return json(req, 502, { error: "The staff profile could not be updated. No success was reported." });
+      }
+      const profileRows = (await profileRes.json()) as ProfileRow[];
+      if (!profileRows[0]) {
+        return json(req, 409, { error: "The staff profile was not updated. Please refresh and try again." });
+      }
 
       const updateRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}`, {
         method: "PUT",
@@ -253,48 +344,65 @@ Deno.serve(async (req: Request) => {
         body: JSON.stringify(authUpdate),
       });
       if (!updateRes.ok) {
-        return json(400, { error: "The sign-in credentials could not be updated. Please try again." });
+        // Compensate the profile write so its role/status does not drift from Auth metadata.
+        await rest(`profiles?id=eq.${encodeURIComponent(userId)}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            role: target.role,
+            is_active: target.is_active,
+            full_name: target.full_name,
+          }),
+        }).catch(() => undefined);
+        return json(req, 502, { error: "The sign-in account could not be updated. The profile change was rolled back where possible." });
       }
 
       // Revoke active sessions on password reset or deactivation.
       if (password || !nextActive) {
-        await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}/logout`, {
+        const logoutRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}/logout`, {
           method: "POST",
           headers: serviceHeaders,
-        }).catch(() => undefined);
+        });
+        if (!logoutRes.ok) {
+          return json(req, 502, { error: "The account was updated, but active sessions could not be revoked. Please check the account before continuing." });
+        }
       }
 
-      const profileRes = await rest(`profiles?id=eq.${encodeURIComponent(userId)}`, {
-        method: "PATCH",
-        headers: { Prefer: "return=representation" },
-        body: JSON.stringify({ role: nextRole, is_active: nextActive, full_name: nextName }),
-      });
-      const profileRows = profileRes.ok ? ((await profileRes.json()) as ProfileRow[]) : [];
       const updatedUser = (await updateRes.json().catch(() => authUser)) as AuthUser;
-      return json(200, { account: toAccount(profileRows[0] || { ...target, role: nextRole, is_active: nextActive, full_name: nextName }, updatedUser) });
+      return json(req, 200, { account: toAccount(profileRows[0], updatedUser) });
     }
 
     if (action === "delete") {
       const userId = String(body.userId || "");
-      if (!/^[0-9a-f-]{36}$/i.test(userId)) return json(400, { error: "Invalid staff account." });
+      if (!/^[0-9a-f-]{36}$/i.test(userId)) return json(req, 400, { error: "Invalid staff account." });
       const targetRes = await rest(`profiles?id=eq.${encodeURIComponent(userId)}&select=*`);
-      const target = targetRes.ok ? ((await targetRes.json()) as ProfileRow[])[0] : undefined;
-      if (!target) return json(404, { error: "Profile not found." });
-      if (userId === caller.id) return json(400, { error: "You cannot delete your own account." });
+      if (!targetRes.ok) {
+        return json(req, 502, { error: "The target staff profile could not be loaded. Please try again." });
+      }
+      const target = ((await targetRes.json()) as ProfileRow[])[0];
+      if (!target) return json(req, 404, { error: "Profile not found." });
+      if (userId === caller.id) return json(req, 400, { error: "You cannot delete your own account." });
       if (target.role === "owner" && target.is_active && (await countActiveOwners()) <= 1) {
-        return json(400, { error: "The store must keep at least one active owner." });
+        return json(req, 400, { error: "The store must keep at least one active owner." });
+      }
+      const logoutRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}/logout`, {
+        method: "POST",
+        headers: serviceHeaders,
+      });
+      if (!logoutRes.ok) {
+        return json(req, 502, { error: "The staff sessions could not be revoked. The account was not deleted." });
       }
       const deleteRes = await fetch(`${supabaseUrl}/auth/v1/admin/users/${userId}`, {
         method: "DELETE",
         headers: serviceHeaders,
       });
-      if (!deleteRes.ok) return json(400, { error: "The staff account could not be deleted. Please try again." });
-      return json(200, { ok: true });
+      if (!deleteRes.ok) return json(req, 400, { error: "The staff account could not be deleted. Please try again." });
+      return json(req, 200, { ok: true });
     }
 
-    return json(400, { error: "Unknown action." });
+    return json(req, 400, { error: "Unknown action." });
   } catch (error) {
     console.error("[staff-admin]", error);
-    return json(500, { error: "Staff request failed. Please try again." });
+    return json(req, 500, { error: "Staff request failed. Please try again." });
   }
 });

@@ -31,6 +31,11 @@ await db.query(
   [OWNER_ID, MANAGER_ID, SUPPORT_ID, ADMIN_ID],
 );
 
+await db.query(
+  "insert into auth.mfa_factors (user_id, factor_type, status) values ($1, 'totp', 'verified'), ($2, 'totp', 'verified'), ($3, 'totp', 'verified'), ($4, 'totp', 'verified')",
+  [OWNER_ID, MANAGER_ID, SUPPORT_ID, ADMIN_ID],
+);
+
 let passed = 0;
 let failed = 0;
 function check(name, cond, extra = "") {
@@ -42,16 +47,17 @@ function check(name, cond, extra = "") {
     console.error(`FAIL  ${name} ${extra}`);
   }
 }
-async function asRole(role, sub, fn) {
+async function asRole(role, sub, fn, extraClaims = {}) {
   return db.transaction(async (tx) => {
     await tx.exec(`set local role ${role}`);
+    const baseClaims = role === 'authenticated' && sub ? { aal: 'aal2' } : {};
     if (sub) {
       await tx.query("select set_config('request.jwt.claims', $1, true)", [
-        JSON.stringify({ sub, role }),
+        JSON.stringify({ sub, role, ...baseClaims, ...extraClaims }),
       ]);
     } else {
       await tx.query("select set_config('request.jwt.claims', $1, true)", [
-        JSON.stringify({ role }),
+        JSON.stringify({ role, ...extraClaims }),
       ]);
     }
     return fn(tx);
@@ -194,12 +200,18 @@ await expectFail("non-staff auth user cannot call dashboard RPC", () =>
   asRole("authenticated", NOBODY_ID, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 })),
 );
 
-// A draft product must be hidden from the storefront but visible to staff.
+// Draft products are visible to managers only; support receives product labels via a limited RPC.
 await db.query("update public.products set status='draft' where sku='NP-1001'");
 const hidden = await asRole("anon", null, async (tx) => (await tx.query("select count(*)::int c from public.products")).rows[0].c);
 check("draft product hidden from anon", hidden === CATALOG_SIZE - 1);
-const staffSees = await asRole("authenticated", SUPPORT_ID, async (tx) => (await tx.query("select count(*)::int c from public.products")).rows[0].c);
-check("support sees draft product", staffSees === CATALOG_SIZE);
+const supportProductCount = await asRole("authenticated", SUPPORT_ID, async (tx) => (await tx.query("select count(*)::int c from public.products")).rows[0].c);
+check("support cannot read full product rows", supportProductCount === 0);
+const managerProductCount = await asRole("authenticated", MANAGER_ID, async (tx) => (await tx.query("select count(*)::int c from public.products")).rows[0].c);
+check("manager can read draft and active products", managerProductCount === CATALOG_SIZE);
+const supportProductNames = await asRole("authenticated", SUPPORT_ID, (tx) =>
+  tx.query("select id, name from public.get_review_product_names()"),
+);
+check("support can read only review product labels", supportProductNames.rows.length === CATALOG_SIZE && Object.keys(supportProductNames.rows[0] ?? {}).sort().join(",") === "id,name");
 await db.query("update public.products set status='active' where sku='NP-1001'");
 
 console.log("Promo validation");
@@ -373,11 +385,14 @@ const review = await asRole("anon", null, (tx) =>
 check("review submitted as pending", review.status === "pending");
 
 console.log("Staff permissions & RPCs");
-const dashSupport = await asRole("authenticated", SUPPORT_ID, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 }));
-check("support can read dashboard metrics", typeof dashSupport?.current?.revenue === "number" && Array.isArray(dashSupport?.revenue_series));
-check("dashboard series has 30 points", dashSupport.revenue_series.length === 30);
-check("top products populated", dashSupport.top_products.length > 0);
-check("recent orders populated", dashSupport.recent_orders.length > 0);
+await expectFail("support cannot read sensitive dashboard metrics", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 })),
+);
+const dashManager = await asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 }));
+check("manager can read dashboard metrics", typeof dashManager?.current?.revenue === "number" && Array.isArray(dashManager?.revenue_series));
+check("dashboard series has 30 points", dashManager.revenue_series.length === 30);
+check("top products populated", dashManager.top_products.length > 0);
+check("recent orders populated", dashManager.recent_orders.length > 0);
 
 await expectFail("support cannot adjust stock", () =>
   asRole("authenticated", SUPPORT_ID, (tx) =>
@@ -397,6 +412,9 @@ const supportUpdate = await asRole("authenticated", SUPPORT_ID, (tx) => tx.query
 check("support cannot update products via REST", supportUpdate.rows.length === 0);
 const managerUpdate = await asRole("authenticated", MANAGER_ID, (tx) => tx.query("update public.products set price=price where sku='NP-1001' returning id"));
 check("manager can update products", managerUpdate.rows.length === 1);
+await expectFail("manager cannot update stock through direct REST UPDATE", () =>
+  asRole("authenticated", MANAGER_ID, (tx) => tx.query("update public.products set stock=stock+1 where sku='NP-1001' returning id")),
+);
 await expectFail("managers cannot bypass order workflow via direct UPDATE", () =>
   asRole("authenticated", MANAGER_ID, (tx) => tx.query("update public.orders set total=1 where id=$1 returning id", [placed.order_id])),
 );
@@ -485,6 +503,30 @@ await expectFail("cancelled order cannot be marked paid", () =>
   asRole("authenticated", SUPPORT_ID, (tx) =>
     rpc(tx, "admin_update_payment_status", { p_order_id: placed.order_id, p_payment_status: "paid" }),
   ),
+);
+
+console.log("MFA assurance enforcement");
+const managerAal1 = await asRole(
+  "authenticated", MANAGER_ID,
+  (tx) => tx.query("select public.is_manager() as allowed"),
+  { aal: "aal1" },
+);
+check("verified TOTP factor requires AAL2", managerAal1.rows[0]?.allowed === false);
+const managerAal2 = await asRole(
+  "authenticated", MANAGER_ID,
+  (tx) => tx.query("select public.is_manager() as allowed"),
+  { aal: "aal2" },
+);
+check("verified TOTP and AAL2 retain manager access", managerAal2.rows[0]?.allowed === true);
+await db.query("delete from auth.mfa_factors where user_id = $1", [SUPPORT_ID]);
+const supportWithoutFactor = await asRole(
+  "authenticated", SUPPORT_ID,
+  (tx) => tx.query("select public.is_staff() as allowed"),
+  { aal: "aal2" },
+);
+check("staff without verified TOTP is denied even with AAL2 claim", supportWithoutFactor.rows[0]?.allowed === false);
+await expectFail("authenticated cannot invoke guest-only checkout RPC", () =>
+  asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, "place_order", { p_payload: {} })),
 );
 
 console.log(`\n${passed} passed, ${failed} failed`);
