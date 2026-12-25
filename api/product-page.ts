@@ -1,4 +1,3 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   DEFAULT_META_DESCRIPTION,
   buildProductJsonLd,
@@ -8,17 +7,14 @@ import {
   productMetaDescription,
   toAbsoluteUrl,
 } from "../src/lib/productSeo";
-import type { Lang, Localized } from "../src/lib/types";
+import type { Localized } from "../src/lib/types";
 
 const SLUG_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const HTML_HEADERS = { "Content-Type": "text/html; charset=utf-8" };
 
 let shellCache: { html: string; at: number } | null = null;
 let metaCache: { brands: Map<string, string>; storeName: string; at: number } | null = null;
-
-function firstHeader(value: string | string[] | undefined): string {
-  return Array.isArray(value) ? value[0] || "" : value || "";
-}
 
 function getSupabaseConfig(): { url: string; anonKey: string } | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").replace(/\/+$/, "");
@@ -27,11 +23,10 @@ function getSupabaseConfig(): { url: string; anonKey: string } | null {
   return { url, anonKey };
 }
 
-async function fetchShellHtml(req: IncomingMessage): Promise<string> {
+async function fetchShellHtml(request: Request): Promise<string> {
   if (shellCache && Date.now() - shellCache.at < CACHE_TTL_MS) return shellCache.html;
-  const proto = firstHeader(req.headers["x-forwarded-proto"]) || "https";
-  const host = firstHeader(req.headers["x-forwarded-host"]) || firstHeader(req.headers.host);
-  const response = await fetch(`${proto}://${host}/`, {
+  const origin = new URL(request.url).origin;
+  const response = await fetch(`${origin}/`, {
     headers: { accept: "text/html" },
     signal: AbortSignal.timeout(8000),
   });
@@ -75,15 +70,6 @@ function stripDefaultHeadTags(html: string): string {
     .replace(/\s*<meta\s+name="robots"[^>]*>/gi, "");
 }
 
-function commonLocaleTags(): string {
-  return [
-    `<meta property="og:locale" content="en_US" />`,
-    `<meta property="og:locale:alternate" content="fr_DZ" />`,
-    `<meta property="og:locale:alternate" content="ar_DZ" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
-  ].join("\n    ");
-}
-
 function buildTagsForProduct(
   row: Record<string, unknown>,
   brandName: string,
@@ -93,34 +79,34 @@ function buildTagsForProduct(
   const slug = String(row.slug || "");
   const canonicalUrl = `${canonicalOrigin}/product/${encodeURIComponent(slug)}`;
   const rawName = String(row.name || slug);
-  const productName = productDisplayTitle(rawName, brandName);
-  const title = `${productName} — ${storeName}`;
+  const name = productDisplayTitle(rawName, brandName);
+  const title = `${name} — ${storeName}`;
 
-  const shortDescription = (row.short_description || {}) as Partial<Localized>;
-  const fullDescription = (row.description || {}) as Partial<Localized>;
-  const shortDesc: Localized = {
-    en: shortDescription.en || "",
-    fr: shortDescription.fr || "",
-    ar: shortDescription.ar || "",
+  const shortRaw = (row.short_description || {}) as Partial<Localized>;
+  const fullRaw = (row.description || {}) as Partial<Localized>;
+  const shortDescription: Localized = {
+    en: shortRaw.en || "",
+    fr: shortRaw.fr || "",
+    ar: shortRaw.ar || "",
   };
-  const fullDesc: Localized = {
-    en: fullDescription.en || "",
-    fr: fullDescription.fr || "",
-    ar: fullDescription.ar || "",
+  const fullDescription: Localized = {
+    en: fullRaw.en || "",
+    fr: fullRaw.fr || "",
+    ar: fullRaw.ar || "",
   };
   const productShape = {
-    name: productName,
+    name,
     sku: String(row.sku || ""),
     slug,
-    shortDescription: shortDesc,
-    description: fullDesc,
+    shortDescription,
+    description: fullDescription,
     specs: Array.isArray(row.specs) ? (row.specs as string[]) : [],
     price: Number(row.price) || 0,
     stock: Number(row.stock) || 0,
     imageUrl: (row.image_url as string | null) ?? null,
     gallery: Array.isArray(row.gallery) ? (row.gallery as string[]) : [],
   };
-  const description = productMetaDescription(productShape, brandName, "en" as Lang);
+  const description = productMetaDescription(productShape, brandName, "en");
   const imageUrl = toAbsoluteUrl(productShape.imageUrl, canonicalOrigin);
 
   const jsonLd = buildProductJsonLd({
@@ -140,13 +126,16 @@ function buildTagsForProduct(
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`,
     `<meta property="og:image" content="${escapeHtml(imageUrl)}" />`,
-    `<meta property="og:image:alt" content="${escapeHtml(productName)}" />`,
+    `<meta property="og:image:alt" content="${escapeHtml(name)}" />`,
     `<meta property="product:price:amount" content="${escapeHtml(String(Math.round(productShape.price)))}" />`,
     `<meta property="product:price:currency" content="DZD" />`,
+    `<meta property="og:locale" content="en_US" />`,
+    `<meta property="og:locale:alternate" content="fr_DZ" />`,
+    `<meta property="og:locale:alternate" content="ar_DZ" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
     `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
     `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />`,
-    commonLocaleTags(),
   ];
   return `${meta.join("\n    ")}\n    <script type="application/ld+json">${jsonForScript(jsonLd)}</script>`;
 }
@@ -165,8 +154,7 @@ function buildNotFoundTags(storeName: string): string {
 }
 
 function injectTags(shell: string, tags: string): string {
-  const cleaned = stripDefaultHeadTags(shell);
-  return cleaned.replace(/<\/head>/i, () => `    ${tags}\n  </head>`);
+  return stripDefaultHeadTags(shell).replace(/<\/head>/i, () => `    ${tags}\n  </head>`);
 }
 
 function fallbackShellHtml(tags: string): string {
@@ -183,38 +171,37 @@ function fallbackShellHtml(tags: string): string {
 </html>`;
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
+function htmlResponse(html: string, status: number, cacheControl: string, noindex = false): Response {
+  const headers: Record<string, string> = {
+    ...HTML_HEADERS,
+    "Cache-Control": cacheControl,
+  };
+  if (noindex) headers["X-Robots-Tag"] = "noindex, follow";
+  return new Response(html, { status, headers });
+}
+
+export default async function handler(request: Request): Promise<Response> {
   try {
-    const slug = new URL(req.url || "/", "http://localhost").searchParams.get("slug") || "";
+    const slug = new URL(request.url).searchParams.get("slug") || "";
     const config = getSupabaseConfig();
     const canonicalOrigin = (process.env.PUBLIC_SITE_URL || "https://nefpixel.vercel.app").replace(/\/+$/, "");
 
-    let shell = "";
-    let meta = { brands: new Map<string, string>(), storeName: "NEFPIXEL", at: 0 };
+    const defaultMeta = { brands: new Map<string, string>(), storeName: "NEFPIXEL", at: 0 };
     const [shellResult, metaResult] = await Promise.allSettled([
-      fetchShellHtml(req),
-      config ? getStoreMeta(config) : Promise.resolve(meta),
+      fetchShellHtml(request),
+      config ? getStoreMeta(config) : Promise.resolve(defaultMeta),
     ]);
-    if (shellResult.status === "fulfilled") shell = shellResult.value;
-    else console.warn("[product-page] shell fetch failed:", shellResult.reason);
-    if (metaResult.status === "fulfilled") meta = metaResult.value;
-    else console.warn("[product-page] store meta fetch failed:", metaResult.reason);
+    const shell = shellResult.status === "fulfilled" ? shellResult.value : "";
+    const meta = metaResult.status === "fulfilled" ? metaResult.value : defaultMeta;
 
     if (!SLUG_RE.test(slug) || !config) {
-      res.statusCode = 404;
-      res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
-      res.setHeader("X-Robots-Tag", "noindex, follow");
       const tags = buildNotFoundTags(meta.storeName);
-      res.end(shell ? injectTags(shell, tags) : fallbackShellHtml(tags));
-      return;
+      return htmlResponse(shell ? injectTags(shell, tags) : fallbackShellHtml(tags), 404, "public, s-maxage=60", true);
     }
 
     const headers = { apikey: config.anonKey, Authorization: `Bearer ${config.anonKey}` };
-    const fields =
-      "name,slug,sku,price,stock,image_url,gallery,short_description,description,specs,brand_id";
     const productRes = await fetch(
-      `${config.url}/rest/v1/products?select=${fields}&slug=eq.${encodeURIComponent(slug)}&status=eq.active&limit=1`,
+      `${config.url}/rest/v1/products?select=name,slug,sku,price,stock,image_url,gallery,short_description,description,specs,brand_id&slug=eq.${encodeURIComponent(slug)}&status=eq.active&limit=1`,
       { headers, signal: AbortSignal.timeout(8000) },
     );
 
@@ -222,28 +209,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const rows = (await productRes.json()) as Record<string, unknown>[];
       const row = rows[0];
       if (row) {
-        const brandId = String(row.brand_id || "");
-        const brandName = meta.brands.get(brandId) || "";
-        res.statusCode = 200;
-        res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=86400");
+        const brandName = meta.brands.get(String(row.brand_id || "")) || "";
         const tags = buildTagsForProduct(row, brandName, meta.storeName, canonicalOrigin);
-        res.end(shell ? injectTags(shell, tags) : fallbackShellHtml(tags));
-        return;
+        return htmlResponse(
+          shell ? injectTags(shell, tags) : fallbackShellHtml(tags),
+          200,
+          "public, s-maxage=300, stale-while-revalidate=86400",
+        );
       }
     }
 
-    res.statusCode = 404;
-    res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
-    res.setHeader("X-Robots-Tag", "noindex, follow");
     const tags = buildNotFoundTags(meta.storeName);
-    res.end(shell ? injectTags(shell, tags) : fallbackShellHtml(tags));
-  } catch {
-    res.statusCode = 200;
-    res.setHeader("Cache-Control", "no-store");
-    res.end(
-      fallbackShellHtml(
-        `<title>NEFPIXEL</title>\n    <meta name="description" content="${escapeHtml(DEFAULT_META_DESCRIPTION)}" />`,
-      ),
+    return htmlResponse(shell ? injectTags(shell, tags) : fallbackShellHtml(tags), 404, "public, s-maxage=60", true);
+  } catch (error) {
+    console.error("[product-page] handler error:", error);
+    const fallback = fallbackShellHtml(
+      `<title>NEFPIXEL</title>\n    <meta name="description" content="${escapeHtml(DEFAULT_META_DESCRIPTION)}" />`,
     );
+    return htmlResponse(fallback, 200, "no-store");
   }
 }

@@ -1,4 +1,3 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { DEFAULT_SITE_ORIGIN, escapeHtml } from "../src/lib/productSeo";
 
 const SLUG_RE = /^[a-zA-Z0-9_-]{1,120}$/;
@@ -15,12 +14,14 @@ function lastModDate(value: unknown): string | undefined {
   return /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : undefined;
 }
 
-export default async function handler(_req: IncomingMessage, res: ServerResponse): Promise<void> {
+export default async function handler(_request: Request): Promise<Response> {
   const origin = (process.env.PUBLIC_SITE_URL || DEFAULT_SITE_ORIGIN).replace(/\/+$/, "");
-  res.setHeader("Content-Type", "application/xml; charset=utf-8");
-  res.setHeader("Cache-Control", "public, s-maxage=3600, stale-while-revalidate=86400");
+  const xmlHeaders = {
+    "Content-Type": "application/xml; charset=utf-8",
+    "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+  };
 
-  const url: string = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").replace(/\/+$/, "");
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").replace(/\/+$/, "");
   const anonKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
 
   const entries: SitemapEntry[] = [
@@ -28,21 +29,33 @@ export default async function handler(_req: IncomingMessage, res: ServerResponse
     { path: "/track", changefreq: "monthly", priority: "0.3" },
   ];
 
-  if (url && anonKey) {
-    const headers = { apikey: anonKey, Authorization: `Bearer ${anonKey}` };
-    const [productsRes, legalRes] = await Promise.all([
-      fetch(
-        `${url}/rest/v1/products?select=slug,updated_at&status=eq.active&order=slug.asc&limit=10000`,
-        { headers, signal: AbortSignal.timeout(12000) },
-      ).catch(() => null),
-      fetch(
-        `${url}/rest/v1/legal_pages?select=slug,updated_at&is_active=eq.true&order=sort_order.asc&limit=100`,
-        { headers, signal: AbortSignal.timeout(8000) },
-      ).catch(() => null),
-    ]);
+  try {
+    if (url && anonKey) {
+      const headers = { apikey: anonKey, Authorization: `Bearer ${anonKey}` };
+      const fetchProductPages = async () => {
+        const products: { slug: string; updated_at: string }[] = [];
+        // Supabase max-rows is 1,000 by default; paginate so every product is listed.
+        for (let offset = 0; offset < 20_000; offset += 1000) {
+          const res = await fetch(
+            `${url}/rest/v1/products?select=slug,updated_at&status=eq.active&order=slug.asc&limit=1000&offset=${offset}`,
+            { headers, signal: AbortSignal.timeout(12000) },
+          ).catch(() => null);
+          if (!res || !res.ok) break;
+          const page = (await res.json()) as { slug: string; updated_at: string }[];
+          products.push(...page);
+          if (page.length < 1000) break;
+        }
+        return products;
+      };
 
-    if (productsRes && productsRes.ok) {
-      const products = (await productsRes.json()) as { slug: string; updated_at: string }[];
+      const [products, legalRes] = await Promise.all([
+        fetchProductPages(),
+        fetch(
+          `${url}/rest/v1/legal_pages?select=slug,updated_at&is_active=eq.true&order=sort_order.asc&limit=100`,
+          { headers, signal: AbortSignal.timeout(8000) },
+        ).catch(() => null),
+      ]);
+
       for (const p of products) {
         if (!SLUG_RE.test(p.slug)) continue;
         entries.push({
@@ -52,20 +65,22 @@ export default async function handler(_req: IncomingMessage, res: ServerResponse
           priority: "0.8",
         });
       }
-    }
 
-    if (legalRes && legalRes.ok) {
-      const pages = (await legalRes.json()) as { slug: string; updated_at: string }[];
-      for (const page of pages) {
-        if (!SLUG_RE.test(page.slug)) continue;
-        entries.push({
-          path: `/legal/${encodeURIComponent(page.slug)}`,
-          lastmod: lastModDate(page.updated_at),
-          changefreq: "yearly",
-          priority: "0.4",
-        });
+      if (legalRes && legalRes.ok) {
+        const pages = (await legalRes.json()) as { slug: string; updated_at: string }[];
+        for (const page of pages) {
+          if (!SLUG_RE.test(page.slug)) continue;
+          entries.push({
+            path: `/legal/${encodeURIComponent(page.slug)}`,
+            lastmod: lastModDate(page.updated_at),
+            changefreq: "yearly",
+            priority: "0.4",
+          });
+        }
       }
     }
+  } catch (error) {
+    console.error("[sitemap] failed to fetch dynamic URLs:", error);
   }
 
   const body = entries
@@ -76,6 +91,8 @@ export default async function handler(_req: IncomingMessage, res: ServerResponse
     })
     .join("\n");
 
-  res.statusCode = 200;
-  res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`);
+  return new Response(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`,
+    { status: 200, headers: xmlHeaders },
+  );
 }
