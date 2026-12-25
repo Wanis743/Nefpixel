@@ -1,5 +1,5 @@
-import { DEFAULT_SITE_ORIGIN, escapeHtml } from "../src/lib/productSeo";
-
+// Self-contained serverless function (no relative imports so Vercel's single-file transpiler runs it cleanly).
+const DEFAULT_SITE_ORIGIN = "https://nefpixel.vercel.app";
 const SLUG_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 
 interface SitemapEntry {
@@ -7,6 +7,15 @@ interface SitemapEntry {
   lastmod?: string;
   changefreq: string;
   priority: string;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 function lastModDate(value: unknown): string | undefined {
@@ -32,6 +41,7 @@ export default async function handler(_request: Request): Promise<Response> {
   try {
     if (url && anonKey) {
       const headers = { apikey: anonKey, Authorization: `Bearer ${anonKey}` };
+
       const fetchProductPages = async () => {
         const products: { slug: string; updated_at: string }[] = [];
         // Supabase max-rows is 1,000 by default; paginate so every product is listed.
@@ -85,7 +95,7 @@ export default async function handler(_request: Request): Promise<Response> {
 
   const body = entries
     .map((entry) => {
-      const loc = escapeHtml(`${origin}${entry.path}`);
+      const loc = escapeXml(`${origin}${entry.path}`);
       const lastmod = entry.lastmod ? `\n    <lastmod>${entry.lastmod}</lastmod>` : "";
       return `  <url>\n    <loc>${loc}</loc>${lastmod}\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`;
     })
