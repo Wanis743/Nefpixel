@@ -118,8 +118,10 @@ function getSupabaseConfig(): { url: string; anonKey: string } | null {
 
 async function fetchShellHtml(request: Request): Promise<string> {
   if (shellCache && Date.now() - shellCache.at < CACHE_TTL_MS) return shellCache.html;
-  const origin = new URL(request.url).origin;
-  const response = await fetch(`${origin}/`, {
+  const proto = request.headers.get("x-forwarded-proto") || "https";
+  const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
+  const shellOrigin = host ? `${proto}://${host}` : DEFAULT_SITE_ORIGIN;
+  const response = await fetch(`${shellOrigin}/`, {
     headers: { accept: "text/html" },
     signal: AbortSignal.timeout(8000),
   });
@@ -256,9 +258,9 @@ function htmlResponse(html: string, status: number, cacheControl: string, noinde
   return new Response(html, { status, headers });
 }
 
-export default async function handler(request: Request): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
   try {
-    const slug = new URL(request.url).searchParams.get("slug") || "";
+    const slug = new URL(request.url, "http://localhost").searchParams.get("slug") || "";
     const config = getSupabaseConfig();
     const canonicalOrigin = (process.env.PUBLIC_SITE_URL || DEFAULT_SITE_ORIGIN).replace(/\/+$/, "");
 

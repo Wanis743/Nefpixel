@@ -23,7 +23,7 @@ function lastModDate(value: unknown): string | undefined {
   return /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : undefined;
 }
 
-export default async function handler(_request: Request): Promise<Response> {
+export async function GET(_request: Request): Promise<Response> {
   const origin = (process.env.PUBLIC_SITE_URL || DEFAULT_SITE_ORIGIN).replace(/\/+$/, "");
   const xmlHeaders = {
     "Content-Type": "application/xml; charset=utf-8",
