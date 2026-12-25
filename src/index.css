@@ -3725,3 +3725,35 @@ html[dir="rtl"] .tiles button {
 .legal-body li::marker {
   color: var(--pink);
 }
+
+/* Standalone product page (/product/:slug) */
+.product-page {
+  padding-bottom: 56px;
+}
+.product-page-sheet {
+  max-width: 720px;
+  margin-inline: auto;
+  padding-top: 28px;
+}
+.product-page-topbar {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.product-page-topbar .back-link {
+  text-decoration: none;
+  font-weight: 600;
+}
+.product-page-sheet h1 {
+  margin: 2px 0 0;
+  font-size: clamp(24px, 3vw, 32px);
+  line-height: 1.2;
+}
+.product-share-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.product-share-btn svg {
+  width: 16px;
+  height: 16px;
+}

@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { fetchStorefrontData, validatePromotion, type StorefrontData } from "../../lib/storefrontApi";
 import { localized, normalizeSearch } from "../../lib/format";
 import { errorMessage } from "../../lib/supabase";
@@ -147,6 +147,7 @@ export interface StorefrontContextValue {
   closePanel: () => void;
   backPanel: () => void;
   viewProduct: (id: string) => void;
+  markProductViewed: (id: string) => void;
   openTrack: () => void;
 
   browseState: BrowseState;
@@ -196,6 +197,7 @@ const StorefrontContext = createContext<StorefrontContextValue | null>(null);
 export function StorefrontProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const query = useQuery({
     queryKey: ["storefront"],
     queryFn: fetchStorefrontData,
@@ -287,20 +289,22 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     document.documentElement.dir = ar ? "rtl" : "ltr";
   }, [locale, ar]);
 
-  // Store identity drives the document title and favicon.
+  // Store identity drives the document title and favicon (product pages set their own title).
   useEffect(() => {
     if (!data) return;
-    const tagline = localized(data.settings.tagline, langKey);
-    document.title = tagline ? `${data.settings.storeName} — ${tagline}` : data.settings.storeName;
+    if (!pathname.startsWith("/product/")) {
+      const tagline = localized(data.settings.tagline, langKey);
+      document.title = tagline ? `${data.settings.storeName} — ${tagline}` : data.settings.storeName;
+    }
     if (data.settings.logoUrl) {
       const icon = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
       if (icon) icon.href = data.settings.logoUrl;
     }
-  }, [data, langKey]);
+  }, [data, langKey, pathname]);
 
   // Panel + drawer state.
   const [panel, setPanel] = useState<PanelName>("");
-  const [fromPanel, setFromPanel] = useState<PanelName>("");
+  const [fromPanel] = useState<PanelName>("");
   const [productId, setProductId] = useState("");
   const [recentRaw, setRecentRaw] = useLocalState<string[]>("np-recent", []);
 
@@ -712,20 +716,26 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     navigate("/track");
   }, [navigate]);
 
-  const viewProduct = useCallback(
+  const markProductViewed = useCallback(
     (id: string) => {
-      if (!productById.has(id)) return;
-      setPanel((current) => {
-        if (current !== "product") setFromPanel(current);
-        return "product";
-      });
       setProductId(id);
       setRecentRaw((prev) => {
         const list = Array.isArray(prev) ? prev : [];
         return [id, ...list.filter((x) => x !== id)].slice(0, 10);
       });
     },
-    [productById, setRecentRaw],
+    [setRecentRaw],
+  );
+
+  const viewProduct = useCallback(
+    (id: string) => {
+      const product = productById.get(id);
+      if (!product) return;
+      markProductViewed(id);
+      setPanel("");
+      navigate(`/product/${encodeURIComponent(product.slug)}`);
+    },
+    [productById, markProductViewed, navigate],
   );
 
   const errorText = useCallback((err: unknown) => errorMessage(err), []);
@@ -771,6 +781,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       closePanel,
       backPanel,
       viewProduct,
+      markProductViewed,
       openTrack,
       browseState,
       browse,
@@ -843,6 +854,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     closePanel,
     backPanel,
     viewProduct,
+    markProductViewed,
     openTrack,
     browseState,
     browse,

@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { Session } from "@supabase/supabase-js";
 import { AlertTriangle, ArrowRight, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { requireSupabase, supabase, errorMessage, isLocalRuntime } from "../../lib/supabase";
@@ -47,6 +47,20 @@ interface AdminAuthValue {
 }
 
 const AdminAuthContext = createContext<AdminAuthValue | null>(null);
+
+/** Public storefront cache keys that must survive staff auth state transitions. */
+const PUBLIC_QUERY_KEYS = new Set(["storefront", "public-settings", "legal-page"]);
+
+/**
+ * Purges cached staff/admin data without cancelling or removing in-flight public
+ * storefront queries. (A global queryClient.clear() on INITIAL_SESSION used to
+ * destroy the anonymous visitor's storefront query mid-fetch, leaving it stuck.)
+ */
+function clearAdminCache(queryClient: QueryClient): void {
+  queryClient.removeQueries({
+    predicate: (query) => !PUBLIC_QUERY_KEYS.has(String(query.queryKey[0])),
+  });
+}
 
 const STAFF_ROLES: StaffRole[] = ["owner", "admin", "manager", "support"];
 const IDLE_TIMEOUT_MS = 20 * 60 * 1000;
@@ -117,7 +131,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       const row = data?.[0];
       const nextProfile = row ? mapProfile(row) : null;
       if (!nextProfile || !nextProfile.isActive || !STAFF_ROLES.includes(nextProfile.role)) {
-        queryClient.clear();
+        clearAdminCache(queryClient);
         await sb.auth.signOut();
         setSession(null);
         setProfile(null);
@@ -127,7 +141,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       setProfile(nextProfile);
       setProfileError(null);
     } catch (err) {
-      queryClient.clear();
+      clearAdminCache(queryClient);
       setProfile(null);
       setProfileError(errorMessage(err));
     } finally {
@@ -148,7 +162,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     setMfaPending(false);
     setMfaSetupRequired(false);
     setMfaEnrollment(null);
-    queryClient.clear();
+    clearAdminCache(queryClient);
   }, [queryClient]);
 
   useEffect(() => {
@@ -169,7 +183,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           const gate = await inspectMfaGate(sb);
           if (!active) return;
           if (gate.setup) {
-            queryClient.clear();
+            clearAdminCache(queryClient);
             setProfile(null);
             setMfaPending(false);
             setMfaSetupRequired(true);
@@ -177,7 +191,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
             return;
           }
           if (gate.challenge) {
-            queryClient.clear();
+            clearAdminCache(queryClient);
             setProfile(null);
             setMfaSetupRequired(false);
             setMfaPending(true);
@@ -193,7 +207,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         }
       } catch (err) {
         if (!active) return;
-        queryClient.clear();
+        clearAdminCache(queryClient);
         await sb.auth.signOut().catch(() => undefined);
         setSession(null);
         setProfile(null);
@@ -208,7 +222,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       if (!active) return;
       setSession(nextSession);
       if (!nextSession?.user) {
-        queryClient.clear();
+        clearAdminCache(queryClient);
         clearStoredActivity();
         setProfile(null);
         setProfileError(null);
@@ -226,7 +240,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         try {
           const gate = await inspectMfaGate(sb);
           if (gate.setup) {
-            queryClient.clear();
+            clearAdminCache(queryClient);
             setProfile(null);
             setMfaPending(false);
             setMfaSetupRequired(true);
@@ -234,7 +248,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
             return;
           }
           if (gate.challenge) {
-            queryClient.clear();
+            clearAdminCache(queryClient);
             setProfile(null);
             setMfaSetupRequired(false);
             setMfaPending(true);
@@ -245,7 +259,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           setMfaSetupRequired(false);
           await loadProfile(nextSession.user.id);
         } catch (err) {
-          queryClient.clear();
+          clearAdminCache(queryClient);
           await sb.auth.signOut().catch(() => undefined);
           setSession(null);
           setProfile(null);
@@ -331,7 +345,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         if (!data.session?.user) throw new Error(t("Invalid login credentials"));
         const gate = await inspectMfaGate(sb);
         if (gate.setup) {
-          queryClient.clear();
+          clearAdminCache(queryClient);
           setSession(data.session);
           setProfile(null);
           setMfaPending(false);
@@ -363,7 +377,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           await sb.auth.signOut();
           throw new Error(t("This account does not have active staff access."));
         }
-        queryClient.clear();
+        clearAdminCache(queryClient);
         touchStoredActivity();
         lastActivityRef.current = Date.now();
         setSession(data.session);
@@ -376,7 +390,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         return { mfaRequired: false, mfaSetupRequired: false };
       } catch (err) {
         // Never leave a password-only session active when MFA assurance could not be verified.
-        queryClient.clear();
+        clearAdminCache(queryClient);
         await sb.auth.signOut().catch(() => undefined);
         setSession(null);
         setProfile(null);
@@ -423,7 +437,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           await sb.auth.signOut();
           throw new Error(t("This account does not have active staff access."));
         }
-        queryClient.clear();
+        clearAdminCache(queryClient);
         touchStoredActivity();
         lastActivityRef.current = Date.now();
         setSession(sessionData);
@@ -495,7 +509,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         await sb.auth.signOut();
         throw new Error(t("This account does not have active staff access."));
       }
-      queryClient.clear();
+      clearAdminCache(queryClient);
       touchStoredActivity();
       lastActivityRef.current = Date.now();
       setSession(sessionData);
@@ -519,7 +533,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   }, [mfaEnrollment, queryClient]);
 
   const cancelMfa = useCallback(async () => {
-    queryClient.clear();
+    clearAdminCache(queryClient);
     clearStoredActivity();
     try {
       await requireSupabase().auth.signOut();

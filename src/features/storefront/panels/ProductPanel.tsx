@@ -1,16 +1,24 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, ShoppingBag, Star, Truck } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Share2, ShoppingBag, Star, Truck } from "lucide-react";
 import { useStorefront } from "../StorefrontContext";
 import { CompareButton, FavButton, MiniProduct, Price, ProductImage, StockLabel } from "../parts";
 import { useToast } from "../../../components/Toast";
 import { submitReview } from "../../../lib/storefrontApi";
 import { localized, formatDate } from "../../../lib/format";
+import type { Product } from "../../../lib/types";
 
-export default function ProductPanel() {
+export default function ProductPanel({
+  product: productOverride,
+  standalone = false,
+}: {
+  product?: Product;
+  standalone?: boolean;
+}) {
   const ctx = useStorefront();
   const {
-    currentProduct: product,
+    currentProduct,
     productReviews,
     catName,
     brandName,
@@ -36,6 +44,8 @@ export default function ProductPanel() {
   const [body, setBody] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [activeImage, setActiveImage] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const product = productOverride ?? currentProduct;
   useEffect(() => setActiveImage(null), [product?.id]);
 
   const reviewMutation = useMutation({
@@ -89,13 +99,48 @@ export default function ProductPanel() {
     });
   }
 
+  async function shareProduct() {
+    if (!product) return;
+    const url = `${window.location.origin}/product/${encodeURIComponent(product.slug)}`;
+    const shareText = `${brandName(product.brandId)} ${product.name}`.trim();
+    if (typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: shareText, text: shareText, url });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setLinkCopied(true);
+      toast.push(t("Lien du produit copié !", "Product link copied!", "تم نسخ رابط المنتج!"));
+      window.setTimeout(() => setLinkCopied(false), 2500);
+    } catch {
+      toast.push(t("Copiez le lien depuis la barre d’adresse.", "Copy the link from the address bar.", "انسخ الرابط من شريط العنوان."));
+    }
+  }
+
   return (
     <div className="stack detail">
-      {fromPanel && (
-        <button type="button" className="row back-link" onClick={backPanel}>
-          <ArrowLeft className="dir" />
-          {t("Retour", "Back", "رجوع")}
-        </button>
+      {standalone ? (
+        <div className="spread product-page-topbar">
+          <Link to="/" className="row back-link">
+            <ArrowLeft className="dir" />
+            {t("Retour à la boutique", "Back to shop", "العودة إلى المتجر")}
+          </Link>
+          <button type="button" className="chip product-share-btn" onClick={() => void shareProduct()}>
+            {linkCopied ? <Check /> : <Share2 />}
+            {linkCopied ? t("Lien copié", "Link copied", "تم النسخ") : t("Partager", "Share", "مشاركة")}
+          </button>
+        </div>
+      ) : (
+        fromPanel && (
+          <button type="button" className="row back-link" onClick={backPanel}>
+            <ArrowLeft className="dir" />
+            {t("Retour", "Back", "رجوع")}
+          </button>
+        )
       )}
       <div className="product-img">
         <ProductImage product={product} src={activeImage ?? product.imageUrl} />
@@ -126,7 +171,7 @@ export default function ProductPanel() {
             {brandName(product.brandId)}
             {category ? ` · ${catName(category)}` : ""}
           </small>
-          <h2>{product.name}</h2>
+          {standalone ? <h1>{product.name}</h1> : <h2>{product.name}</h2>}
         </div>
         <StockLabel product={product} />
       </div>

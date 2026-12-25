@@ -1,0 +1,81 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { DEFAULT_SITE_ORIGIN, escapeHtml } from "../src/lib/productSeo";
+
+const SLUG_RE = /^[a-zA-Z0-9_-]{1,120}$/;
+
+interface SitemapEntry {
+  path: string;
+  lastmod?: string;
+  changefreq: string;
+  priority: string;
+}
+
+function lastModDate(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : undefined;
+}
+
+export default async function handler(_req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const origin = (process.env.PUBLIC_SITE_URL || DEFAULT_SITE_ORIGIN).replace(/\/+$/, "");
+  res.setHeader("Content-Type", "application/xml; charset=utf-8");
+  res.setHeader("Cache-Control", "public, s-maxage=3600, stale-while-revalidate=86400");
+
+  const url: string = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").replace(/\/+$/, "");
+  const anonKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "";
+
+  const entries: SitemapEntry[] = [
+    { path: "/", changefreq: "daily", priority: "1.0" },
+    { path: "/track", changefreq: "monthly", priority: "0.3" },
+  ];
+
+  if (url && anonKey) {
+    const headers = { apikey: anonKey, Authorization: `Bearer ${anonKey}` };
+    const [productsRes, legalRes] = await Promise.all([
+      fetch(
+        `${url}/rest/v1/products?select=slug,updated_at&status=eq.active&order=slug.asc&limit=10000`,
+        { headers, signal: AbortSignal.timeout(12000) },
+      ).catch(() => null),
+      fetch(
+        `${url}/rest/v1/legal_pages?select=slug,updated_at&is_active=eq.true&order=sort_order.asc&limit=100`,
+        { headers, signal: AbortSignal.timeout(8000) },
+      ).catch(() => null),
+    ]);
+
+    if (productsRes && productsRes.ok) {
+      const products = (await productsRes.json()) as { slug: string; updated_at: string }[];
+      for (const p of products) {
+        if (!SLUG_RE.test(p.slug)) continue;
+        entries.push({
+          path: `/product/${encodeURIComponent(p.slug)}`,
+          lastmod: lastModDate(p.updated_at),
+          changefreq: "daily",
+          priority: "0.8",
+        });
+      }
+    }
+
+    if (legalRes && legalRes.ok) {
+      const pages = (await legalRes.json()) as { slug: string; updated_at: string }[];
+      for (const page of pages) {
+        if (!SLUG_RE.test(page.slug)) continue;
+        entries.push({
+          path: `/legal/${encodeURIComponent(page.slug)}`,
+          lastmod: lastModDate(page.updated_at),
+          changefreq: "yearly",
+          priority: "0.4",
+        });
+      }
+    }
+  }
+
+  const body = entries
+    .map((entry) => {
+      const loc = escapeHtml(`${origin}${entry.path}`);
+      const lastmod = entry.lastmod ? `\n    <lastmod>${entry.lastmod}</lastmod>` : "";
+      return `  <url>\n    <loc>${loc}</loc>${lastmod}\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`;
+    })
+    .join("\n");
+
+  res.statusCode = 200;
+  res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`);
+}

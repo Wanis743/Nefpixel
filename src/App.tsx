@@ -6,6 +6,7 @@ import { ToastProvider } from "./components/Toast";
 import SetupRequired from "./components/SetupRequired";
 import ErrorBoundary from "./components/ErrorBoundary";
 import StorefrontPage from "./features/storefront/StorefrontPage";
+import ProductPage from "./features/storefront/ProductPage";
 import TrackPage from "./features/storefront/TrackPage";
 import LegalPage from "./features/storefront/LegalPage";
 import StorefrontShell from "./features/storefront/StorefrontShell";
@@ -70,6 +71,14 @@ export default function App() {
               <Suspense fallback={<StaffSplash />}>
                 <Routes>
                 <Route path="/" element={<StorefrontPage />} />
+                <Route
+                  path="/product/:slug"
+                  element={
+                    <StorefrontShell>
+                      <ProductPage />
+                    </StorefrontShell>
+                  }
+                />
                 <Route
                   path="/track"
                   element={
