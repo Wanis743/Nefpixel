@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
+  X,
   Check,
   Clock3,
   Copy,
@@ -14,7 +15,8 @@ import {
 } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
 import { ORDER_STEPS, paymentLabel, statusLabel } from "./orderStatus";
-import { trackOrder } from "../../lib/storefrontApi";
+import { cancelGuestOrder, trackOrder } from "../../lib/storefrontApi";
+import { useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "../../lib/supabase";
 import { formatDate, formatDateTime, localized } from "../../lib/format";
 import { normalizeAlgerianPhone, safeImageUrl, safeMailto, safeTelHref, safeWhatsAppUrl } from "../../lib/security";
@@ -59,6 +61,9 @@ export default function TrackPage() {
     remembered ? { number: remembered.orderNumber, phone: remembered.phone } : null,
   );
   const [copied, setCopied] = useState(false);
+  const [cancelConfirm, setCancelConfirm] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const queryClient = useQueryClient();
 
   const query = useQuery<TrackedOrder | null>({
     queryKey: ["track", submitted?.number, submitted?.phone],
@@ -229,6 +234,33 @@ export default function TrackPage() {
           t={t}
           langKey={langKey}
           money={money}
+          cancelConfirm={cancelConfirm}
+          setCancelConfirm={setCancelConfirm}
+          cancelBusy={cancelBusy}
+          onCancelOrder={async () => {
+            if (!submitted || cancelBusy) return;
+            setCancelBusy(true);
+            try {
+              const res = await cancelGuestOrder(submitted.number, submitted.phone);
+              if (res.ok) {
+                setCancelConfirm(false);
+                toast.push(t("Votre commande a été annulée.", "Your order has been cancelled.", "تم إلغاء طلبك."));
+                await queryClient.invalidateQueries({ queryKey: ["track"] });
+                await queryClient.invalidateQueries({ queryKey: ["storefront"] });
+              } else {
+                toast.push(
+                  res.message ||
+                    t("Cette commande ne peut plus être annulée en ligne.", "This order can no longer be cancelled online.", "لم يعد بالإمكان إلغاء هذا الطلب عبر الإنترنت."),
+                  "error",
+                );
+                void query.refetch();
+              }
+            } catch (e) {
+              toast.push(errorMessage(e), "error");
+            } finally {
+              setCancelBusy(false);
+            }
+          }}
         />
       )}
 
@@ -258,6 +290,10 @@ function TrackResult({
   t,
   langKey,
   money,
+  cancelConfirm,
+  setCancelConfirm,
+  cancelBusy,
+  onCancelOrder,
 }: {
   tracked: TrackedOrder;
   copied: boolean;
@@ -267,6 +303,10 @@ function TrackResult({
   t: (fr: string, en: string, ar: string) => string;
   langKey: "fr" | "en" | "ar";
   money: (n: number) => string;
+  cancelConfirm: boolean;
+  setCancelConfirm: (v: boolean) => void;
+  cancelBusy: boolean;
+  onCancelOrder: () => void;
 }) {
   const terminal = tracked.status === "cancelled" || tracked.status === "returned";
   const currentStep = ORDER_STEPS.indexOf(tracked.status);
@@ -314,6 +354,29 @@ function TrackResult({
             </p>
           </div>
         ) : (
+          <>
+          {tracked.status === "pending" && (
+            <div className="track-cancel-box">
+              {cancelConfirm ? (
+                <div className="soft track-cancel-confirm">
+                  <b>{t("Confirmer l'annulation de la commande ?", "Confirm cancelling this order?", "تأكيد إلغاء الطلب؟")}</b>
+                  <p>{t("Le stock sera libéré immédiatement.", "Stock will be released immediately.", "سيتم تحرير المخزون فورا.")}</p>
+                  <div className="row">
+                    <button type="button" className="cta" disabled={cancelBusy} aria-busy={cancelBusy} onClick={onCancelOrder}>
+                      {cancelBusy ? t("Annulation…", "Cancelling…", "جارٍ الإلغاء…") : t("Oui, annuler", "Yes, cancel", "نعم، إلغاء")}
+                    </button>
+                    <button type="button" className="chip" disabled={cancelBusy} onClick={() => setCancelConfirm(false)}>
+                      {t("Garder la commande", "Keep my order", "الاحتفاظ بالطلب")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" className="chip track-cancel-btn" onClick={() => setCancelConfirm(true)}>
+                  <X /> {t("Annuler cette commande", "Cancel this order", "إلغاء هذا الطلب")}
+                </button>
+              )}
+            </div>
+          )}
           <ol className="track-steps" aria-label={t("Progression", "Progress", "التقدم")}>
             {ORDER_STEPS.map((step, index) => {
               const state = index < currentStep ? "done" : index === currentStep ? "current" : "todo";
@@ -327,6 +390,7 @@ function TrackResult({
               );
             })}
           </ol>
+          </>
         )}
 
         <div className="track-info-grid">

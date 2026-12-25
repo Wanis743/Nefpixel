@@ -764,6 +764,12 @@ function ProductForm({
   const [warrantyMonths, setWarrantyMonths] = useState(String(product?.warrantyMonths ?? "12"));
   const [sortOrder, setSortOrder] = useState(String(product?.sortOrder ?? "0"));
   const [specsText, setSpecsText] = useState((product?.specs ?? []).join("\n"));
+  const [attrSocket, setAttrSocket] = useState(String(product?.attributes?.socket ?? ""));
+  const [attrRamType, setAttrRamType] = useState(String(product?.attributes?.ramType ?? ""));
+  const [attrPowerW, setAttrPowerW] = useState(product?.attributes?.powerW ? String(product.attributes.powerW) : "");
+  const [attrTdpW, setAttrTdpW] = useState(product?.attributes?.tdpW ? String(product.attributes.tdpW) : "");
+  const [attrVramGb, setAttrVramGb] = useState(product?.attributes?.vramGb ? String(product.attributes.vramGb) : "");
+  const [attrRamGb, setAttrRamGb] = useState(product?.attributes?.ramCapacityGb ? String(product.attributes.ramCapacityGb) : "");
   const [shortDescription, setShortDescription] = useState<Localized>(product?.shortDescription ?? { ...EMPTY_LOCALIZED });
   const [description, setDescription] = useState<Localized>(product?.description ?? { ...EMPTY_LOCALIZED });
   const [error, setError] = useState("");
@@ -788,7 +794,10 @@ function ProductForm({
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.trim())) return setError(t("Slug must use lowercase letters, numbers and hyphens."));
     if (!sku.trim()) return setError(t("SKU is required."));
     if (!brandId || !categoryId) return setError(t("Choose a brand and a category."));
-    if (!Number.isFinite(numPrice) || numPrice < 0) return setError(t("Price must be zero or more."));
+    if (!Number.isFinite(numPrice) || numPrice <= 0) return setError(t("Price must be greater than zero."));
+    if (product && product.price > 0 && numPrice < product.price * 0.5) {
+      if (!window.confirm(t("New price is over 50% below the current price ({current} DA). Save anyway?", { current: product.price }))) return;
+    }
     if (numCompare !== null && (!Number.isFinite(numCompare) || numCompare <= numPrice)) {
       return setError(t("Compare-at price must be higher than the selling price."));
     }
@@ -797,6 +806,14 @@ function ProductForm({
     if (!Number.isInteger(numThreshold) || numThreshold < 0) return setError(t("Low-stock threshold must be zero or more."));
     if (!Number.isInteger(numWarranty) || numWarranty < 0) return setError(t("Warranty must be zero or more months."));
     const specs = specsText.split("\n").map((line) => line.trim()).filter(Boolean);
+    const attributes: Record<string, unknown> = { ...(product?.attributes ?? {}) };
+    for (const k of ["socket", "ramType", "powerW", "tdpW", "vramGb", "ramCapacityGb"]) delete attributes[k];
+    if (attrSocket.trim()) attributes.socket = attrSocket.trim();
+    if (attrRamType) attributes.ramType = attrRamType;
+    if (Number(attrPowerW) > 0) attributes.powerW = Number(attrPowerW);
+    if (Number(attrTdpW) > 0) attributes.tdpW = Number(attrTdpW);
+    if (Number(attrVramGb) > 0) attributes.vramGb = Number(attrVramGb);
+    if (Number(attrRamGb) > 0) attributes.ramCapacityGb = Number(attrRamGb);
     if (!specs.length) return setError(t("Add at least one specification (one per line)."));
     mutation.mutate({
       sku: sku.trim(),
@@ -807,6 +824,7 @@ function ProductForm({
       shortDescription: completeLocalized(shortDescription, specs.slice(0, 3).join(" · ")),
       description: completeLocalized(description, name.trim()),
       specs,
+      attributes,
       price: numPrice,
       compareAtPrice: numCompare,
       costPrice: numCost,
@@ -936,6 +954,42 @@ function ProductForm({
         rows={3}
         hint={t("Shown on the product panel.")}
       />
+
+      <div className="adm-attr-block">
+        <p className="adm-hint">{t("Structured attributes power the Compare table and PC Builder compatibility checks (leave empty to auto-detect from specs).")}</p>
+        <div className="adm-form-row three">
+          <label>
+            {t("Socket")}<select value={attrSocket} onChange={(e) => setAttrSocket(e.target.value)}>
+              <option value="">{t("Auto / none")}</option>
+              <option value="AM5">AM5</option>
+              <option value="AM4">AM4</option>
+              <option value="LGA1700">LGA1700</option>
+              <option value="LGA1851">LGA1851</option>
+            </select>
+          </label>
+          <label>
+            {t("RAM type")}<select value={attrRamType} onChange={(e) => setAttrRamType(e.target.value)}>
+              <option value="">{t("Auto / none")}</option>
+              <option value="DDR4">DDR4</option>
+              <option value="DDR5">DDR5</option>
+            </select>
+          </label>
+          <label>
+            {t("PSU rated watts (W)")}<input type="number" min="0" step="1" value={attrPowerW} onChange={(e) => setAttrPowerW(e.target.value)} placeholder="750" />
+          </label>
+        </div>
+        <div className="adm-form-row three">
+          <label>
+            {t("Power draw / TDP (W)")}<input type="number" min="0" step="1" value={attrTdpW} onChange={(e) => setAttrTdpW(e.target.value)} placeholder="250" />
+          </label>
+          <label>
+            {t("VRAM (GB)")}<input type="number" min="0" step="1" value={attrVramGb} onChange={(e) => setAttrVramGb(e.target.value)} placeholder="12" />
+          </label>
+          <label>
+            {t("RAM capacity (GB)")}<input type="number" min="0" step="1" value={attrRamGb} onChange={(e) => setAttrRamGb(e.target.value)} placeholder="32" />
+          </label>
+        </div>
+      </div>
 
       <label>
         {t("Specifications (one per line) *")}<textarea

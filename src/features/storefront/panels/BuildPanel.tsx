@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check, ShoppingBag } from "lucide-react";
 import { useStorefront } from "../StorefrontContext";
 import { ProductImage } from "../parts";
+import { buildCompatibility } from "../../../lib/productSpecs";
 
 const SLOTS: { slug: string; label: [string, string, string] }[] = [
   { slug: "processeurs", label: ["Processeur", "Processor", "المعالج"] },
@@ -56,32 +57,10 @@ export default function BuildPanel() {
   });
 
   const total = chosen.reduce((sum, entry) => sum + entry.product.price, 0);
-  const cpu = chosen.find((e) => e.slot.slug === "processeurs")?.product;
-  const motherboard = chosen.find((e) => e.slot.slug === "cartes-meres")?.product;
-  const cooling = chosen.find((e) => e.slot.slug === "refroidissement")?.product;
-  const warnings: string[] = [];
-  const cpuSpecs = cpu?.specs.join(" ").toUpperCase() ?? "";
-  if (cpuSpecs.includes("AM5") && motherboard && !motherboard.specs.join(" ").toUpperCase().includes("AM5")) {
-    warnings.push(
-      t(
-        "Le processeur AM5 nécessite une carte mère AM5.",
-        "The AM5 processor requires an AM5 motherboard.",
-        "المعالج AM5 يتطلب لوحة أم AM5.",
-      ),
-    );
-  }
-  if (cpuSpecs.includes("AM5") && cooling) {
-    const coolSpecs = cooling.specs.join(" ").toUpperCase();
-    if (coolSpecs.includes("AM4") && !coolSpecs.includes("AM5")) {
-      warnings.push(
-        t(
-          "Ce refroidissement ne couvre pas le socket AM5.",
-          "This cooler does not list AM5 support.",
-          "نظام التبريد هذا لا يدعم مقبس AM5.",
-        ),
-      );
-    }
-  }
+  const { warnings, notes } = buildCompatibility(
+    chosen.map((entry) => ({ slotSlug: entry.slot.slug, product: entry.product })),
+    t,
+  );
   const hasStockIssue = chosen.some((entry) => entry.product.stock <= 0);
   const canAdd = chosen.length > 0 && warnings.length === 0 && !hasStockIssue;
 
@@ -132,6 +111,12 @@ export default function BuildPanel() {
         <p key={warning} className="build-warning row">
           <AlertTriangle />
           {warning}
+        </p>
+      ))}
+      {notes.map((note) => (
+        <p key={note} className="soft row build-note">
+          <Check />
+          {note}
         </p>
       ))}
       {hasStockIssue && (

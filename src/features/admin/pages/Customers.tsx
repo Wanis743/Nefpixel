@@ -18,6 +18,7 @@ import {
   fetchAllCustomers,
   fetchAllOrders,
   fetchAllWilayas,
+  fetchCustomerCodStats,
   fetchCustomerStats,
   fetchInteractions,
   saveCustomer,
@@ -81,6 +82,7 @@ export default function Customers() {
 
   const customersQuery = useQuery({ queryKey: ["admin", "customers"], queryFn: fetchAllCustomers });
   const statsQuery = useQuery({ queryKey: ["admin", "customer-stats"], queryFn: fetchCustomerStats });
+  const codQuery = useQuery({ queryKey: ["admin", "cod-stats"], queryFn: fetchCustomerCodStats });
   const ordersQuery = useQuery({ queryKey: ["admin", "orders"], queryFn: fetchAllOrders });
   const wilayasQuery = useQuery({ queryKey: ["admin", "wilayas"], queryFn: fetchAllWilayas });
   const citiesQuery = useQuery({ queryKey: ["admin", "cities"], queryFn: fetchAllCities });
@@ -135,6 +137,7 @@ export default function Customers() {
   const allCustomers = customersQuery.data ?? [];
   const selected = allCustomers.find((c) => c.id === selectedId) ?? null;
 
+  const codByPhone = new Map((codQuery.data ?? []).map((c) => [c.phone.replace(/\D/g, ""), c]));
   const totalLifetime = (statsQuery.data ?? []).reduce((sum, s) => sum + s.totalSpent, 0);
   const vipCount = allCustomers.filter((c) => c.status === "vip").length;
   const activeCount = allCustomers.filter((c) => c.status === "active").length;
@@ -263,6 +266,7 @@ export default function Customers() {
                   <th>{t("Phone")}</th>
                   <th>{t("Location")}</th>
                   <th>{t("Status")}</th>
+                  <th>{t("COD reliability")}</th>
                   <th>{t("Orders")}</th>
                   <th>{t("Lifetime value")}</th>
                   <th>{t("Last order")}</th>
@@ -288,6 +292,21 @@ export default function Customers() {
                     </td>
                     <td>
                       <Badge tone={CUSTOMER_STATUS_TONE[customer.status]}>{CUSTOMER_STATUS_LABEL[customer.status]}</Badge>
+                    </td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {(() => {
+                        const key = customer.phone.replace(/\D/g, "").replace(/^213/, "0");
+                        const c = codByPhone.get(key) || codByPhone.get(customer.phone.replace(/\D/g, ""));
+                        if (!c) return <span>—</span>;
+                        const tone = c.riskLevel === "high" ? "red" : c.riskLevel === "watch" ? "amber" : "green";
+                        const label = c.riskLevel === "high" ? t("High COD risk") : c.riskLevel === "watch" ? t("Watch") : t("Reliable");
+                        return (
+                          <>
+                            <Badge tone={tone}>{label}</Badge>
+                            <small>{c.cancelledCount + c.returnedCount}/{c.resolvedCount} {t("failed/returned")}</small>
+                          </>
+                        );
+                      })()}
                     </td>
                     <td>
                       <b>{stats.ordersCount}</b>

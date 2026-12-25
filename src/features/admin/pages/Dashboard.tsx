@@ -172,6 +172,20 @@ export default function Dashboard() {
         />
       </section>
 
+      <section className="adm-profit-strip">
+        <div>
+          <span>{t("Gross profit")}</span>
+          <strong>{formatMoney(m.current.profit, adminLang())}</strong>
+          <small>{t("vs {value} previous period", { value: formatMoney(m.previous.profit, adminLang()) })}</small>
+        </div>
+        <div>
+          <span>{t("Gross margin")}</span>
+          <strong>{m.current.marginPct.toFixed(1)}%</strong>
+          <small>{t("Previous margin: {pct}%", { pct: m.previous.marginPct.toFixed(1) })}</small>
+        </div>
+        <p>{t("Profit uses the cost snapshot recorded on each sold item (after order discounts, excluding delivery fees and cancelled/returned orders).")}</p>
+      </section>
+
       <section className="adm-attention" aria-label={t("Needs attention")}>
         {attention.map((item) => (
           <Link to={item.to} className="adm-attention-item" key={item.label}>

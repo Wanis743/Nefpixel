@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate, Link } from "react-router-do
 import {
   Boxes,
   ExternalLink,
+  History,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -71,6 +72,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: "Workspace",
     items: [
       { to: "/admin/settings", label: "Settings", icon: Settings, min: "manager" },
+      { to: "/admin/activity", label: "Activity", icon: History, min: "manager" },
       { to: "/admin/staff", label: "Staff", icon: UserCog, min: "owner" },
     ],
   },

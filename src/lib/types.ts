@@ -64,6 +64,7 @@ export interface Product {
   shortDescription: Localized;
   description: Localized;
   specs: string[];
+  attributes: Record<string, unknown>;
   price: number;
   compareAtPrice: number | null;
   costPrice: number;
@@ -272,8 +273,43 @@ export interface Order {
   trackingNumber: string;
   shippedAt: string | null;
   deliveredAt: string | null;
+  codPriorOrders: number;
+  codPriorCancelled: number;
+  codRiskLevel: "normal" | "watch" | "high";
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CustomerCodStat {
+  phone: string;
+  ordersCount: number;
+  deliveredCount: number;
+  cancelledCount: number;
+  returnedCount: number;
+  resolvedCount: number;
+  riskLevel: "normal" | "watch" | "high";
+}
+
+export interface RestockNotification {
+  id: string;
+  productId: string;
+  phone: string;
+  status: "pending" | "notified" | "cancelled";
+  createdAt: string;
+  notifiedAt: string | null;
+}
+
+export interface AdminAuditEntry {
+  id: number;
+  actorId: string | null;
+  actorLabel: string;
+  action: "insert" | "update" | "delete";
+  entityTable: string;
+  entityId: string;
+  summary: string;
+  changes: Record<string, { from?: unknown; to?: unknown }>;
+  severity: "info" | "warning";
+  createdAt: string;
 }
 
 export interface OrderItem {
@@ -285,6 +321,7 @@ export interface OrderItem {
   productBrand: string;
   imageUrl: string | null;
   unitPrice: number;
+  unitCost: number;
   quantity: number;
   lineTotal: number;
   specs: string[];
@@ -355,8 +392,8 @@ export interface DashboardMetrics {
   rangeDays: number;
   from: string;
   to: string;
-  current: { revenue: number; orders: number; netOrders: number; newCustomers: number };
-  previous: { revenue: number; orders: number; netOrders: number; newCustomers: number };
+  current: { revenue: number; profit: number; marginPct: number; orders: number; netOrders: number; newCustomers: number };
+  previous: { revenue: number; profit: number; marginPct: number; orders: number; netOrders: number; newCustomers: number };
   openOrders: number;
   pendingOrders: number;
   lowStockCount: number;

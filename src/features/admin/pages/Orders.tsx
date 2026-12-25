@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Download, Package, Phone, Printer, Search, ShoppingCart, X } from "lucide-react";
 import {
+  fetchCustomerCodStats,
   fetchAllOrderItems,
   fetchAllOrders,
   fetchOrderDetails,
@@ -73,6 +74,7 @@ export default function Orders() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const settingsQuery = usePublicSettings();
+  const codStatsQuery = useQuery({ queryKey: ["admin", "cod-stats"], queryFn: fetchCustomerCodStats });
   const [note, setNote] = useState("");
   const [customerNote, setCustomerNote] = useState("");
   const [confirmStatus, setConfirmStatus] = useState<OrderStatus | null>(null);
@@ -408,6 +410,23 @@ ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order
                     <td>
                       <b>{order.customerName}</b>
                       <small dir="ltr">{order.customerPhone}</small>
+                      {(() => {
+                        const digits = order.customerPhone.replace(/\D/g, '');
+                        const norm = digits.startsWith('213') ? '0' + digits.slice(3) : digits;
+                        const stat = (codStatsQuery.data ?? []).find((st) => st.phone === norm);
+                        const risk = stat?.riskLevel === 'high' || (stat?.riskLevel === undefined && order.codRiskLevel === 'high')
+                          ? 'high'
+                          : stat?.riskLevel === 'watch' || order.codRiskLevel === 'watch'
+                            ? 'watch'
+                            : 'normal';
+                        if (risk === 'normal') return null;
+                        const bad = stat ? stat.cancelledCount + stat.returnedCount : order.codPriorCancelled;
+                        return (
+                          <Badge tone={risk === 'high' ? 'red' : 'amber'}>
+                            {risk === 'high' ? t('High COD risk') : t('COD watch')} ({bad})
+                          </Badge>
+                        );
+                      })()}
                     </td>
                     <td>
                       <b>

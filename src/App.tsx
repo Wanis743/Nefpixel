@@ -1,6 +1,6 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { isSupabaseConfigured } from "./lib/supabase";
 import { ToastProvider } from "./components/Toast";
 import SetupRequired from "./components/SetupRequired";
@@ -11,6 +11,7 @@ import TrackPage from "./features/storefront/TrackPage";
 import LegalPage from "./features/storefront/LegalPage";
 import StorefrontShell from "./features/storefront/StorefrontShell";
 import { useSmoothScroll } from "./lib/smoothScroll";
+import { trackMetaEvent } from "./lib/metaPixel";
 import {
   AdminAuthProvider,
   AdminLogin,
@@ -35,6 +36,7 @@ const Content = lazy(() => import("./features/admin/pages/Content"));
 const Reviews = lazy(() => import("./features/admin/pages/Reviews"));
 const Newsletter = lazy(() => import("./features/admin/pages/Newsletter"));
 const Settings = lazy(() => import("./features/admin/pages/Settings"));
+const Activity = lazy(() => import("./features/admin/pages/Activity"));
 const Staff = lazy(() => import("./features/admin/pages/Staff"));
 
 const queryClient = new QueryClient({
@@ -49,6 +51,14 @@ const queryClient = new QueryClient({
 
 function SmoothScroll() {
   useSmoothScroll();
+  return null;
+}
+
+function MetaPixelTracker() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    trackMetaEvent("PageView");
+  }, [pathname]);
   return null;
 }
 
@@ -67,6 +77,7 @@ export default function App() {
         <ToastProvider>
           <BrowserRouter>
             <SmoothScroll />
+            <MetaPixelTracker />
             <AdminAuthProvider>
               <Suspense fallback={<StaffSplash />}>
                 <Routes>
@@ -171,6 +182,14 @@ export default function App() {
                     element={
                       <RoleGate min="manager">
                         <Settings />
+                      </RoleGate>
+                    }
+                  />
+                  <Route
+                    path="activity"
+                    element={
+                      <RoleGate min="manager">
+                        <Activity />
                       </RoleGate>
                     }
                   />

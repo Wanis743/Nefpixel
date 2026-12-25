@@ -59,7 +59,7 @@ export async function fetchPublicSettings(): Promise<StoreSettings> {
  * metadata are deliberately excluded from the anonymous API surface.
  */
 export const PUBLIC_PRODUCT_COLUMNS =
-  "id,sku,slug,name,brand_id,category_id,short_description,description,specs,price,compare_at_price,stock,image_url,gallery,use_cases,status,is_featured,is_new,warranty_months,weight_grams,sort_order,created_at,updated_at";
+  "id,sku,slug,name,brand_id,category_id,short_description,description,specs,attributes,price,compare_at_price,stock,image_url,gallery,use_cases,status,is_featured,is_new,warranty_months,weight_grams,sort_order,created_at,updated_at";
 export const PUBLIC_REVIEW_COLUMNS =
   "id,product_id,author_name,rating,title,body,status,is_verified,created_at";
 
@@ -271,6 +271,44 @@ export async function trackOrder(orderNumber: string, phone: string): Promise<Tr
       note: String(e.note ?? ""),
       created_at: e.created_at,
     })),
+  };
+}
+
+export async function cancelGuestOrder(
+  orderNumber: string,
+  phone: string,
+): Promise<{ ok: boolean; message?: string }> {
+  const cleanNumber = stripControl(orderNumber, 32).toUpperCase();
+  const cleanPhone = normalizeAlgerianPhone(phone);
+  if (!/^NP-[0-9]{4}-[A-Z0-9]{5,10}$/.test(cleanNumber) || !cleanPhone) {
+    return { ok: false, message: "Check the order number and phone number." };
+  }
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("cancel_guest_order", {
+    p_order_number: cleanNumber,
+    p_phone: cleanPhone,
+  });
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as { ok?: boolean; message?: string };
+  return { ok: Boolean(r.ok), message: r.message };
+}
+
+export async function requestRestockAlert(
+  productId: string,
+  phone: string,
+): Promise<{ alreadyRegistered: boolean; alreadyInStock: boolean }> {
+  const cleanPhone = normalizeAlgerianPhone(phone);
+  if (!cleanPhone) throw new Error("Enter a valid Algerian mobile number (0X XX XX XX XX).");
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("request_restock_alert", {
+    p_product_id: productId,
+    p_phone: cleanPhone,
+  });
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as { already_registered?: boolean; already_in_stock?: boolean };
+  return {
+    alreadyRegistered: Boolean(r.already_registered),
+    alreadyInStock: Boolean(r.already_in_stock),
   };
 }
 

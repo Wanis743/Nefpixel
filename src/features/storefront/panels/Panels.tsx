@@ -23,6 +23,7 @@ import ProductPanel from "./ProductPanel";
 import CheckoutPanel from "./CheckoutPanel";
 import BuildPanel from "./BuildPanel";
 import { safeMailto, safeSocialUrl, safeTelHref, safeWhatsAppUrl } from "../../../lib/security";
+import { compareRowsForProducts } from "../../../lib/productSpecs";
 export { statusLabel, paymentLabel } from "../orderStatus";
 
 function AccountPanel() {
@@ -85,7 +86,8 @@ function AccountPanel() {
 }
 
 function ComparePanel() {
-  const { compare, products, viewProduct, toggleCompare, addToCart, t, brandName, browse } = useStorefront();
+  const ctx = useStorefront();
+  const { compare, products, viewProduct, toggleCompare, addToCart, t, brandName, browse } = ctx;
   const items = compare
     .map((id) => products.find((p) => p.id === id))
     .filter((p): p is NonNullable<typeof p> => Boolean(p));
@@ -100,7 +102,8 @@ function ComparePanel() {
       </div>
     );
   }
-  const specRows = [...new Set(items.flatMap((p) => p.specs))];
+  const moneyRow = (n: number) => ctx.money(n);
+  const rows = compareRowsForProducts(items, moneyRow, t);
   return (
     <div className="stack compare-panel">
       <p>
@@ -135,11 +138,16 @@ function ComparePanel() {
         ))}
       </div>
       <div className="compare-table soft">
-        {specRows.map((spec) => (
-          <div className="compare-row" key={spec} style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
-            {items.map((product) => (
-              <span key={product.id} dir="ltr" className={product.specs.includes(spec) ? "has" : "missing"}>
-                {product.specs.includes(spec) ? spec : "—"}
+        {rows.map((row) => (
+          <div
+            className="compare-row"
+            key={row.key}
+            style={{ gridTemplateColumns: `minmax(96px, 1fr) repeat(${items.length}, minmax(96px, 1.2fr))` }}
+          >
+            <span className="compare-label">{row.label}</span>
+            {row.values.map((value, idx) => (
+              <span key={items[idx].id} dir="ltr" className={value === "—" ? "missing" : "has"}>
+                {value}
               </span>
             ))}
           </div>

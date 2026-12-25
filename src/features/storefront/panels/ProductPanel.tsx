@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowLeft, Check, ChevronRight, Share2, ShoppingBag, Star, Truck } from "lucide-react";
+import { ArrowLeft, Bell, Check, ChevronRight, Share2, ShoppingBag, Star, Truck } from "lucide-react";
 import { useStorefront } from "../StorefrontContext";
 import { CompareButton, FavButton, MiniProduct, Price, ProductImage, StockLabel } from "../parts";
 import { useToast } from "../../../components/Toast";
-import { submitReview } from "../../../lib/storefrontApi";
+import { requestRestockAlert, submitReview } from "../../../lib/storefrontApi";
+import { normalizeAlgerianPhone } from "../../../lib/security";
 import { localized, formatDate } from "../../../lib/format";
 import type { Product } from "../../../lib/types";
 
@@ -190,6 +191,7 @@ export default function ProductPanel({
           ? t("Ajouter au panier", "Add to bag", "أضف إلى السلة")
           : t("Indisponible", "Unavailable", "غير متوفر")}
       </button>
+      {product.stock <= 0 && <RestockAlertBox key={product.id} productId={product.id} />}
       <div className="soft product-assurances">
         <span>
           {t(`Garantie ${product.warrantyMonths} mois`, `${product.warrantyMonths}-month warranty`, `ضمان ${product.warrantyMonths} شهرا`)}
@@ -307,6 +309,78 @@ export default function ProductPanel({
             ))}
           </div>
         </section>
+      )}
+    </div>
+  );
+}
+
+function RestockAlertBox({ productId }: { productId: string }) {
+  const { t } = useStorefront();
+  const toast = useToast();
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [err, setErr] = useState("");
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setErr("");
+    const cleanPhone = normalizeAlgerianPhone(phone);
+    if (!cleanPhone) {
+      setErr(t("Entrez un numéro mobile algérien valide (0X XX XX XX XX).", "Enter a valid Algerian mobile number (0X XX XX XX XX).", "أدخل رقم هاتف جزائري صحيح."));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await requestRestockAlert(productId, cleanPhone);
+      setDone(true);
+      toast.push(
+        res.alreadyRegistered
+          ? t("Vous êtes déjà inscrit pour une alerte sur ce produit.", "You are already registered for this alert.", "أنت مسجل بالفعل لهذا التنبيه.")
+          : t("Nous vous préviendrons dès le réapprovisionnement.", "We will let you know as soon as this product is back in stock.", "سنعلمك فور توفر المنتج مجددا."),
+      );
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : t("Impossible d'envoyer la demande.", "Could not submit request.", "تعذر إرسال الطلب."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="soft restock-box">
+      {done ? (
+        <p className="row restock-done">
+          <Bell />
+          {t("Alerte activée pour ce numéro.", "Stock alert enabled for this number.", "تم تفعيل التنبيه لهذا الرقم.")}
+        </p>
+      ) : (
+        <form className="stack restock-form" onSubmit={submit}>
+          <b>{t("Prévenez-moi en cas de retour en stock", "Notify me when back in stock", "أعلمني عند توفر المنتج")}</b>
+          <p className="soft-text">
+            {t(
+              "Laissez votre numéro mobile : notre équipe vous contacte dès le réapprovisionnement.",
+              "Leave your mobile number and our team will contact you as soon as stock arrives.",
+              "اترك رقم هاتفك وسيتصل بك فريقنا فور وصول المخزون.",
+            )}
+          </p>
+          <div className="row restock-input-row">
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="0550 12 34 56"
+              dir="ltr"
+              aria-label={t("Numéro de téléphone", "Mobile number", "رقم الهاتف")}
+              required
+              maxLength={20}
+            />
+            <button type="submit" className="chip" disabled={busy} aria-busy={busy}>
+              <Bell />
+              {busy ? t("Envoi…", "Sending…", "جارٍ الإرسال…") : t("M'alerter", "Notify me", "أعلمني")}
+            </button>
+          </div>
+          {err && <p className="form-error" role="alert">{err}</p>}
+        </form>
       )}
     </div>
   );

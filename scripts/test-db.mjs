@@ -121,7 +121,7 @@ await expectFail("customer role can no longer be assigned", () =>
 
 console.log("Public storefront access & column minimisation");
 const SAFE_PRODUCT_COLUMNS =
-  "id, sku, slug, name, brand_id, category_id, short_description, description, specs, price, compare_at_price, stock, image_url, gallery, use_cases, status, is_featured, is_new, warranty_months, weight_grams, sort_order, created_at, updated_at";
+  "id, sku, slug, name, brand_id, category_id, short_description, description, specs, price, compare_at_price, stock, image_url, gallery, use_cases, status, is_featured, is_new, warranty_months, weight_grams, sort_order, created_at, updated_at, attributes";
 const publicView = await asRole("anon", null, async (tx) => {
   const products = await tx.query(`select ${SAFE_PRODUCT_COLUMNS} from public.products`);
   const categories = await tx.query("select id from public.categories");
@@ -528,6 +528,160 @@ check("staff without verified TOTP is denied even with AAL2 claim", supportWitho
 await expectFail("authenticated cannot invoke guest-only checkout RPC", () =>
   asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, "place_order", { p_payload: {} })),
 );
+
+console.log("Storefront & ops expansion (attributes, profit, COD risk, guest cancel, restock, audit)");
+const asAnonIp = (ip, fn) =>
+  db.transaction(async (tx) => {
+    await tx.exec("set local role anon");
+    await tx.query("select set_config('request.headers', $1, true)", [JSON.stringify({ "x-forwarded-for": ip })]);
+    await tx.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ role: "anon" })]);
+    return fn(tx);
+  });
+async function placeGuestOrder(phone, ip, idemKey, qty = 1) {
+  const payload = {
+    customer: { ...customerPayload, phone },
+    delivery: { method: "home" },
+    items: [{ product_id: "30000000-0000-4000-8000-000000000001", quantity: qty }],
+    promo_code: null,
+    payment_method: "cod",
+    notes: "",
+    idempotency_key: idemKey,
+  };
+  return asAnonIp(ip, (tx) => rpc(tx, "place_order", { p_payload: payload }));
+}
+
+// Structured attributes derived from specs + explicit column grants
+const cpuAttrs = await db.query(
+  "select p.attributes from public.products p join public.categories c on c.id = p.category_id where c.slug = 'processeurs' and p.attributes->>'socket' is not null limit 1",
+);
+check("CPU attributes derived socket", ["AM5", "AM4", "LGA1700", "LGA1851"].includes(cpuAttrs.rows[0]?.attributes?.socket), JSON.stringify(cpuAttrs.rows[0]));
+const psuAttrs = await db.query(
+  "select p.attributes from public.products p join public.categories c on c.id = p.category_id where c.slug = 'alimentations' limit 1",
+);
+check("PSU attributes derived rated watts", Number(psuAttrs.rows[0]?.attributes?.powerW) >= 200, JSON.stringify(psuAttrs.rows[0]));
+await expectFail("anon cannot update attributes", () =>
+  asRole("anon", null, (tx) => tx.query("update public.products set attributes = '{}'::jsonb where sku = 'NP-1001'")),
+);
+const mgrAttr = await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.products set attributes = attributes || '{\"socket\":\"AM5\"}'::jsonb where sku = 'NP-1001' returning id"),
+);
+check("manager can update product attributes column", mgrAttr.rows.length === 1);
+
+// Guest self-cancellation restores stock once and blocks non-owners / non-pending orders
+const stockBeforeCancel = Number((await db.query("select stock from public.products where id='30000000-0000-4000-8000-000000000001'")).rows[0].stock);
+const cancelOrder = await placeGuestOrder("0551234567", "203.0.113.44", "cancel-test-idem-0001", 2);
+const stockDuringCancel = Number((await db.query("select stock from public.products where id='30000000-0000-4000-8000-000000000001'")).rows[0].stock);
+check("guest cancel test order reserves stock", stockDuringCancel === stockBeforeCancel - 2);
+const wrongCancel = await asAnonIp("203.0.113.45", (tx) =>
+  rpc(tx, "cancel_guest_order", { p_order_number: cancelOrder.order_number, p_phone: "0599999999" }),
+);
+check("wrong phone cannot cancel guest order", wrongCancel.ok === false);
+const goodCancel = await asAnonIp("203.0.113.44", (tx) =>
+  rpc(tx, "cancel_guest_order", { p_order_number: cancelOrder.order_number, p_phone: "+213551234567" }),
+);
+const stockAfterCancel = Number((await db.query("select stock from public.products where id='30000000-0000-4000-8000-000000000001'")).rows[0].stock);
+check("guest self-cancel succeeds and restores stock", goodCancel.ok === true && stockAfterCancel === stockBeforeCancel, JSON.stringify({ goodCancel, stockBeforeCancel, stockAfterCancel }));
+const secondCancel = await asAnonIp("203.0.113.44", (tx) =>
+  rpc(tx, "cancel_guest_order", { p_order_number: cancelOrder.order_number, p_phone: "0551234567" }),
+);
+const stockAfterSecondCancel = Number((await db.query("select stock from public.products where id='30000000-0000-4000-8000-000000000001'")).rows[0].stock);
+check("cancelling twice never double-restores stock", secondCancel.ok === false && stockAfterSecondCancel === stockBeforeCancel);
+await expectFail("authenticated staff token cannot call guest cancel RPC", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) =>
+    rpc(tx, "cancel_guest_order", { p_order_number: cancelOrder.order_number, p_phone: "0551234567" }),
+  ),
+);
+
+// COD risk tier escalation from 2 cancelled orders
+const riskPhone = "0552223344";
+const ro1 = await placeGuestOrder(riskPhone, "203.0.113.60", "risk-order-key-00001", 1);
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  rpc(tx, "admin_update_order_status", { p_order_id: ro1.order_id, p_status: "cancelled", p_note: "", p_customer_note: "" }),
+);
+const ro2 = await placeGuestOrder(riskPhone, "203.0.113.60", "risk-order-key-00002", 1);
+await asAnonIp("203.0.113.60", (tx) => rpc(tx, "cancel_guest_order", { p_order_number: ro2.order_number, p_phone: riskPhone }));
+const ro3 = await placeGuestOrder(riskPhone, "203.0.113.60", "risk-order-key-00003", 1);
+const ro3Row = await db.query("select cod_risk_level, cod_prior_cancelled, cod_prior_orders from public.orders where id = $1", [ro3.order_id]);
+check("third order for repeat canceller flagged high COD risk", ro3Row.rows[0]?.cod_risk_level === "high" && Number(ro3Row.rows[0]?.cod_prior_cancelled) === 2, JSON.stringify(ro3Row.rows[0]));
+const ro3Track = await asAnonIp("203.0.113.61", (tx) => rpc(tx, "track_order", { p_order_number: ro3.order_number, p_phone: riskPhone }));
+check("track_order does not expose COD risk fields to guests", ro3Track && !("cod_risk_level" in ro3Track));
+const codStats = await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("select * from public.get_customer_cod_stats() where phone = $1", [riskPhone]),
+);
+check("staff reads COD stats with high risk tier", codStats.rows[0]?.risk_level === "high");
+await expectFail("anon cannot call customer COD stats RPC", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.get_customer_cod_stats()")),
+);
+
+// Immutable unit_cost snapshot & profit dashboard fields
+const unitCostAtOrder = Number(
+  (await db.query("select unit_cost from public.order_items where order_id = $1 limit 1", [ro3.order_id])).rows[0]?.unit_cost,
+);
+check("order_items captured positive unit_cost snapshot", unitCostAtOrder > 0, unitCostAtOrder);
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.products set cost_price = cost_price + 50000 where id = '30000000-0000-4000-8000-000000000001' returning id"),
+);
+const unitCostAfter = Number(
+  (await db.query("select unit_cost from public.order_items where order_id = $1 limit 1", [ro3.order_id])).rows[0]?.unit_cost,
+);
+check("later cost_price edits never rewrite historical unit_cost", unitCostAfter === unitCostAtOrder);
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.products set cost_price = cost_price - 50000 where id = '30000000-0000-4000-8000-000000000001' returning id"),
+);
+const dashProfit = await asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, "get_dashboard_metrics", { p_days: 30 }));
+check("dashboard metrics include profit and margin_pct", Number.isFinite(Number(dashProfit.current?.profit)) && Number(dashProfit.current?.margin_pct) > 0 && Number(dashProfit.current?.margin_pct) < 100, JSON.stringify(dashProfit.current));
+
+// Audit log triggers, severity warning on big price drops, manager-only RLS
+const auditBeforeStock = Number((await db.query("select count(*) as n from public.admin_audit_log")).rows[0].n);
+await db.query("update public.products set stock = stock + 1 where sku = 'NP-1001'");
+await db.query("update public.products set stock = stock - 1 where sku = 'NP-1001'");
+const auditAfterStock = Number((await db.query("select count(*) as n from public.admin_audit_log")).rows[0].n);
+check("stock-only changes are not duplicated into audit log", auditBeforeStock === auditAfterStock);
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.products set price = 100000 where sku = 'NP-1001' returning id"),
+);
+const warnAudit = await db.query(
+  "select action, entity_table, severity, actor_id, changes->'price'->>'to' as new_price from public.admin_audit_log order by id desc limit 1",
+);
+check(">50% price drop writes warning audit row with actor", warnAudit.rows[0]?.severity === "warning" && warnAudit.rows[0]?.actor_id === MANAGER_ID && Number(warnAudit.rows[0]?.new_price) === 100000, JSON.stringify(warnAudit.rows[0]));
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.products set price = 349900 where sku = 'NP-1001' returning id"),
+);
+const supportAuditCount = await asRole("authenticated", SUPPORT_ID, (tx) =>
+  tx.query("select count(*)::int as n from public.admin_audit_log"),
+);
+check("support role is denied rows in admin audit log by RLS", Number(supportAuditCount.rows[0]?.n) === 0);
+await expectFail("anon cannot read admin audit log", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.admin_audit_log")),
+);
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.store_settings set contact_phone = '0550000999' where id = 1 returning id"),
+);
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.store_settings set contact_phone = '' where id = 1 returning id"),
+);
+
+// Back-in-stock alerts (guest-only RPC, deduplicated pending requests, staff management)
+await db.query("update public.products set stock = 0 where id = '30000000-0000-4000-8000-000000000005'");
+const outProductId = "30000000-0000-4000-8000-000000000005";
+const ra1 = await asAnonIp("203.0.113.80", (tx) => rpc(tx, "request_restock_alert", { p_product_id: outProductId, p_phone: "0556677889" }));
+const ra2 = await asAnonIp("203.0.113.80", (tx) => rpc(tx, "request_restock_alert", { p_product_id: outProductId, p_phone: "0556677889" }));
+check("restock alert registers once then deduplicates", ra1.ok === true && ra1.already_registered === false && ra2.already_registered === true, JSON.stringify({ ra1, ra2 }));
+await expectFail("anon cannot select restock phone numbers directly", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.restock_notifications")),
+);
+await expectFail("authenticated token cannot call guest restock RPC", () =>
+  asRole("authenticated", SUPPORT_ID, (tx) => rpc(tx, "request_restock_alert", { p_product_id: outProductId, p_phone: "0556677889" })),
+);
+const staffRestock = await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("select id from public.restock_notifications where phone = $1", ["0556677889"]),
+);
+check("staff can read pending restock requests via RLS", staffRestock.rows.length === 1);
+const markedRestock = await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("select public.admin_mark_restock_notified($1::uuid[]) as r", [[staffRestock.rows[0].id]]),
+);
+check("staff can mark restock alerts as notified", Number(markedRestock.rows[0]?.r?.updated) === 1);
+await db.query("update public.products set stock = 12 where id = '30000000-0000-4000-8000-000000000005'");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();

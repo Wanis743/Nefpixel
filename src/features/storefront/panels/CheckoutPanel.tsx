@@ -5,6 +5,7 @@ import { useStorefront } from "../StorefrontContext";
 import DeliveryFields from "../DeliveryFields";
 import { useToast } from "../../../components/Toast";
 import { placeOrder, type PlaceOrderInput } from "../../../lib/storefrontApi";
+import { trackMetaEvent } from "../../../lib/metaPixel";
 import type { PaymentMethod, PlaceOrderResult } from "../../../lib/types";
 import { errorMessage } from "../../../lib/supabase";
 import { slugify } from "../../../lib/format";
@@ -80,6 +81,7 @@ export default function CheckoutPanel() {
     onSuccess: (data, variables) => {
       clearCheckoutIdempotencyKey(variables.idempotency_key);
       setResult(data);
+      trackMetaEvent("Purchase", { content_ids: variables.items.map((i) => i.product_id), content_type: "product", value: data.total, currency: "DZD", order_id: data.orderNumber });
       // Remember the reference on this device so the tracking page can prefill it.
       try {
         const cleanPhone = normalizeAlgerianPhone(phone);

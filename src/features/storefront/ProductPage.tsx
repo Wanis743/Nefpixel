@@ -4,6 +4,7 @@ import { ArrowRight, PackageSearch } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
 import ProductPanel from "./panels/ProductPanel";
 import { getLenis } from "../../lib/smoothScroll";
+import { trackMetaEvent } from "../../lib/metaPixel";
 import { localized } from "../../lib/format";
 import {
   DEFAULT_META_DESCRIPTION,
@@ -56,6 +57,19 @@ export default function ProductPage() {
   useEffect(() => {
     if (productId) markProductViewed(productId);
   }, [productId, markProductViewed]);
+
+  useEffect(() => {
+    if (product) {
+      trackMetaEvent("ViewContent", {
+        content_ids: [product.id],
+        content_name: product.name,
+        content_type: "product",
+        value: product.price,
+        currency: "DZD",
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productId]);
 
   const brand = product ? brandName(product.brandId) : "";
   const reviews = product ? productReviews(product.id) : [];

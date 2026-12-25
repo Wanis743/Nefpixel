@@ -9,7 +9,9 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { browseToSearchParams, sameFilters, searchParamsToBrowse } from "../../lib/browseUrl";
+import { trackMetaEvent } from "../../lib/metaPixel";
 import { fetchStorefrontData, validatePromotion, type StorefrontData } from "../../lib/storefrontApi";
 import { localized, normalizeSearch } from "../../lib/format";
 import { errorMessage } from "../../lib/supabase";
@@ -197,7 +199,9 @@ const StorefrontContext = createContext<StorefrontContextValue | null>(null);
 export function StorefrontProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
+  const [, setSearchParams] = useSearchParams();
   const query = useQuery({
     queryKey: ["storefront"],
     queryFn: fetchStorefrontData,
@@ -517,6 +521,8 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       }
       if (added > 0) {
         setCartRaw(next);
+        const addedValue = ids.reduce((sum, id) => sum + (productById.get(id)?.price ?? 0), 0);
+        trackMetaEvent("AddToCart", { content_ids: ids, content_type: "product", value: addedValue, currency: "DZD" });
         toast.push(t("Ajouté au panier.", "Added to your bag.", "تمت الإضافة إلى السلة."));
         if (openCart) setPanel("cart");
       }
@@ -596,19 +602,56 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const browse = useCallback(
     (opts: { group?: number; cats?: string[]; search?: string; brand?: string } = {}) => {
       const nextSearch = opts.search ?? "";
-      setBrowseState({
+      const nextBrowse: BrowseState = {
         ...EMPTY_BROWSE,
         group: opts.group ?? 4,
         cats: opts.cats ?? [],
         brand: opts.brand ?? "",
         search: nextSearch,
-      });
+      };
+      setBrowseState(nextBrowse);
       setQueryText(nextSearch);
       setPanel("");
-      scrollToCatalog();
+      if (pathname !== "/") {
+        const sp = browseToSearchParams(nextBrowse, categories);
+        navigate({ pathname: "/", search: sp.toString() ? `?${sp.toString()}` : "" });
+      } else {
+        scrollToCatalog();
+      }
     },
-    [scrollToCatalog],
+    [scrollToCatalog, pathname, navigate, categories],
   );
+
+  const browseRef = useRef(browseState);
+  browseRef.current = browseState;
+  const skipNextUrlWriteRef = useRef(false);
+
+  // URL -> filters (on initial load from shared link, and on browser Back/Forward).
+  useEffect(() => {
+    if (pathname !== "/" || !data) return;
+    const params = new URLSearchParams(location.search);
+    const next = searchParamsToBrowse(params, categories, brands, browseRef.current);
+    if (!sameFilters(next, browseRef.current)) {
+      skipNextUrlWriteRef.current = true;
+      setBrowseState((prev) => ({ ...prev, ...next }));
+      setQueryText((prev) => (prev !== next.search ? next.search : prev));
+    }
+  }, [location.search, pathname, categories, brands, data]);
+
+  // Filters -> URL (replace so slider/typing never floods browser history).
+  useEffect(() => {
+    if (pathname !== "/" || !data) return;
+    if (skipNextUrlWriteRef.current) {
+      skipNextUrlWriteRef.current = false;
+      return;
+    }
+    const params = browseToSearchParams(browseState, categories);
+    const nextStr = params.toString();
+    const curStr = new URLSearchParams(location.search).toString();
+    if (nextStr !== curStr) {
+      setSearchParams(params, { replace: true, preventScrollReset: true });
+    }
+  }, [browseState, categories, pathname, location.search, data, setSearchParams]);
 
   const match = useCallback(
     (product: Product, term: string) => {

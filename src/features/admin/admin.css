@@ -3786,3 +3786,53 @@ html[lang="ar"] .adm-lang-select,
 html[lang="ar"] .adm-lang-switch button {
   letter-spacing: 0.04em !important;
 }
+
+
+.adm-profit-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 16px;
+  align-items: center;
+  padding: 16px 20px;
+  margin-bottom: 18px;
+  border: 1px solid var(--adm-line, #e7e5ea);
+  border-radius: 14px;
+  background: var(--adm-card, #fff);
+}
+.adm-profit-strip div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.adm-profit-strip span {
+  font-size: 12px;
+  color: var(--adm-muted, #6b6872);
+  font-weight: 600;
+}
+.adm-profit-strip strong {
+  font-size: 24px;
+  font-weight: 750;
+}
+.adm-profit-strip small {
+  font-size: 12px;
+  color: var(--adm-muted, #6b6872);
+}
+.adm-profit-strip p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--adm-muted, #6b6872);
+}
+.adm-badge.tone-red {
+  background: #fdecec;
+  color: #b42318;
+  margin-top: 4px;
+}
+.adm-badge.tone-amber {
+  background: #fff5e6;
+  color: #b54708;
+}
+.adm-badge.tone-green {
+  background: #ecfdf3;
+  color: #027a48;
+}

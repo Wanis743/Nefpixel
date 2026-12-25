@@ -77,12 +77,16 @@ export async function fetchDashboardMetrics(days: number): Promise<DashboardMetr
     to: r.to,
     current: {
       revenue: Number(r.current?.revenue ?? 0),
+      profit: Number(r.current?.profit ?? 0),
+      marginPct: Number(r.current?.margin_pct ?? 0),
       orders: Number(r.current?.orders ?? 0),
       netOrders: Number(r.current?.net_orders ?? 0),
       newCustomers: Number(r.current?.new_customers ?? 0),
     },
     previous: {
       revenue: Number(r.previous?.revenue ?? 0),
+      profit: Number(r.previous?.profit ?? 0),
+      marginPct: Number(r.previous?.margin_pct ?? 0),
       orders: Number(r.previous?.orders ?? 0),
       netOrders: Number(r.previous?.net_orders ?? 0),
       newCustomers: Number(r.previous?.new_customers ?? 0),
@@ -336,6 +340,7 @@ export interface ProductInput {
   shortDescription: Localized;
   description: Localized;
   specs: string[];
+  attributes?: Record<string, unknown>;
   price: number;
   compareAtPrice: number | null;
   costPrice: number;
@@ -369,6 +374,7 @@ function productPayload(input: ProductInput) {
     short_description: input.shortDescription,
     description: input.description,
     specs: input.specs,
+    ...(input.attributes ? { attributes: input.attributes } : {}),
     price: input.price,
     compare_at_price: input.compareAtPrice,
     cost_price: input.costPrice,
@@ -398,6 +404,69 @@ export async function saveProduct(input: ProductInput, id?: string): Promise<Pro
   const row = unwrap(res)[0];
   if (!row) throw new Error("Product could not be saved. Check your permissions.");
   return mapProduct(row);
+}
+
+export async function fetchCustomerCodStats() {
+  const sb = requireSupabase();
+  const { data, error } = await sb.rpc("get_customer_cod_stats");
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, any>[]).map((r) => ({
+    phone: String(r.phone),
+    ordersCount: Number(r.orders_count ?? 0),
+    deliveredCount: Number(r.delivered_count ?? 0),
+    cancelledCount: Number(r.cancelled_count ?? 0),
+    returnedCount: Number(r.returned_count ?? 0),
+    resolvedCount: Number(r.resolved_count ?? 0),
+    riskLevel: (r.risk_level as "normal" | "watch" | "high") || "normal",
+  }));
+}
+
+export async function fetchAuditLog(limit = 100) {
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from("admin_audit_log")
+    .select("id,actor_id,actor_label,action,entity_table,entity_id,summary,changes,severity,created_at")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, any>[]).map((r) => ({
+    id: Number(r.id),
+    actorId: r.actor_id ?? null,
+    actorLabel: String(r.actor_label || ""),
+    action: r.action as "insert" | "update" | "delete",
+    entityTable: String(r.entity_table),
+    entityId: String(r.entity_id),
+    summary: String(r.summary || ""),
+    changes: (r.changes ?? {}) as Record<string, { from?: unknown; to?: unknown }>,
+    severity: (r.severity as "info" | "warning") || "info",
+    createdAt: String(r.created_at),
+  }));
+}
+
+export async function fetchPendingRestockRequests() {
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from("restock_notifications")
+    .select("id,product_id,phone,status,created_at,notified_at")
+    .eq("status", "pending")
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, any>[]).map((r) => ({
+    id: String(r.id),
+    productId: String(r.product_id),
+    phone: String(r.phone),
+    status: "pending" as const,
+    createdAt: String(r.created_at),
+    notifiedAt: r.notified_at ?? null,
+  }));
+}
+
+export async function markRestockRequestsNotified(ids: string[]): Promise<number> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.rpc("admin_mark_restock_notified", { p_ids: ids });
+  if (error) throw new Error(error.message);
+  return Number((data as Record<string, any>)?.updated ?? 0);
 }
 
 export async function deleteProduct(id: string): Promise<void> {
