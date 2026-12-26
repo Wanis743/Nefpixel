@@ -1112,6 +1112,40 @@ const unRes = await runAnon("203.0.113.227", (tx) => rpc(tx, "unsubscribe_newsle
 const nlStatus = (await db.query("select status from public.newsletter_subscribers where unsubscribe_token = $1", [nlToken])).rows[0].status;
 check("token newsletter unsubscribe works anonymously", unRes.ok === true && nlStatus === "unsubscribed", JSON.stringify({ unRes, nlStatus }));
 
+
+console.log("Owner temporary 24h MFA skip (owner-only, clamped, audited, reversible)");
+const ownerAal1Skip = (fn) => asRole("authenticated", OWNER_ID, fn, { aal: "aal1" });
+const managerAal1Skip = (fn) => asRole("authenticated", MANAGER_ID, fn, { aal: "aal1" });
+
+check("owner AAL1 without skip is still denied by is_staff()", (await ownerAal1Skip((tx) => tx.query("select public.is_staff() as ok"))).rows[0].ok === false);
+await expectFail("manager cannot enable owner MFA skip", () =>
+  managerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 24 })),
+);
+await expectFail("anon cannot call set_owner_mfa_skip", () =>
+  asRole("anon", null, (tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 24 })),
+);
+await expectFail("anon cannot call get_owner_mfa_skip", () =>
+  asRole("anon", null, (tx) => rpc(tx, "get_owner_mfa_skip", {})),
+);
+
+const skipExp24 = await ownerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 24 }));
+check("owner can enable temp skip during AAL1 session", typeof skipExp24 === "string" || skipExp24 instanceof Date, String(skipExp24));
+const skipOwnerCheck = (await ownerAal1Skip((tx) => tx.query("select public.is_staff() as a, public.is_owner() as b"))).rows[0];
+check("owner AAL1 passes is_staff and is_owner during active skip", skipOwnerCheck.a === true && skipOwnerCheck.b === true);
+check("manager AAL1 is STILL denied while owner skip is active", (await managerAal1Skip((tx) => tx.query("select public.is_staff() as ok"))).rows[0].ok === false);
+
+const skipExpHuge = await ownerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 5000 }));
+const skipHoursDiff = (new Date(skipExpHuge).getTime() - Date.now()) / 3600_000;
+check("skip duration is clamped to max 24 hours even if 5000 requested", skipHoursDiff > 23.9 && skipHoursDiff <= 24.05, String(skipHoursDiff));
+
+const skipAuditRow = await db.query("select action, severity, entity_table from public.admin_audit_log where entity_table = 'security_policy' and entity_id = 'owner_mfa_skip' order by id desc limit 1");
+check("skip activation wrote audit log row", skipAuditRow.rows[0]?.action === "update" && skipAuditRow.rows[0]?.severity === "warning", JSON.stringify(skipAuditRow.rows[0]));
+
+await ownerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 0 }));
+check("owner can end skip early -> AAL1 denied again", (await ownerAal1Skip((tx) => tx.query("select public.is_staff() as ok"))).rows[0].ok === false);
+const skipStatusAfter = await ownerAal1Skip((tx) => rpc(tx, "get_owner_mfa_skip", {}));
+check("get_owner_mfa_skip returns null after skip ended", skipStatusAfter === null, String(skipStatusAfter));
+
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();
 process.exit(failed ? 1 : 0);

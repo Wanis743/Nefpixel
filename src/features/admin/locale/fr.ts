@@ -1119,4 +1119,11 @@ export const FR: Record<string, string> = {
   "converted": "converti en commande",
   "View": "Voir",
   "Archive": "Archiver",
+  "Skip setup temporarily (24h, owner only)": "Passer la configuration temporairement (24 h, propriétaire uniquement)",
+  "Enabling temporary skip…": "Activation du mode temporaire…",
+  "Temporary break-glass for the owner account only: bypasses two-step verification for up to 24 hours so you can access the back office now. Logged in the audit trail — you can end it early from the admin banner.": "Accès temporaire de secours réservé au propriétaire : contourne la double authentification jusqu’à 24 heures pour accéder dès maintenant à l’administration. Consigné dans le journal d’audit — arrêtable à tout moment depuis le bandeau d’administration.",
+  "Temporary 2FA skip is active on your owner session until {time}.": "Le contournement temporaire de la double authentification est actif sur votre session propriétaire jusqu’à {time}.",
+  "End 2FA skip & sign out": "Arrêter le contournement et se déconnecter",
+  "End the temporary 2FA bypass now? You will be signed out and need 2FA for future logins.": "Mettre fin maintenant au contournement temporaire de la double authentification ? Vous serez déconnecté et aurez besoin de la double authentification pour les prochaines connexions.",
+  "Temporary 2FA skip is restricted to the owner account.": "Le contournement temporaire de la 2FA est réservé au compte propriétaire.",
 };

@@ -42,6 +42,7 @@ interface AdminAuthValue {
   signIn: (email: string, password: string) => Promise<{ mfaRequired: boolean; mfaSetupRequired: boolean }>;
   verifyMfa: (code: string) => Promise<void>;
   cancelMfa: () => Promise<void>;
+  skipOwnerMfa: () => Promise<void>;
   signOut: () => Promise<void>;
   reloadProfile: () => Promise<void>;
 }
@@ -106,8 +107,17 @@ async function inspectMfaGate(sb: ReturnType<typeof requireSupabase>): Promise<{
   const { data, error } = await sb.auth.mfa.listFactors();
   if (error) throw new Error(error.message);
   const verifiedTotp = data?.totp?.some((factor) => factor.status === "verified");
-  if (!verifiedTotp) return { setup: true, challenge: false };
-  return { setup: false, challenge: await needsMfaChallenge(sb) };
+  const needsSetup = !verifiedTotp;
+  const needsChallenge = verifiedTotp ? await needsMfaChallenge(sb) : false;
+  if (needsSetup || needsChallenge) {
+    // Owner-only temporary break-glass window (validated and expired server-side).
+    const { data: skipExp } = await sb.rpc("get_owner_mfa_skip");
+    if (skipExp && new Date(String(skipExp)).getTime() > Date.now()) {
+      return { setup: false, challenge: false };
+    }
+  }
+  if (needsSetup) return { setup: true, challenge: false };
+  return { setup: false, challenge: needsChallenge };
 }
 
 export function AdminAuthProvider({ children }: { children: ReactNode }) {
@@ -547,6 +557,32 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
   }, [queryClient]);
 
+  const skipOwnerMfa = useCallback(async () => {
+    const sb = requireSupabase();
+    setLoading(true);
+    try {
+      const { data, error } = await sb.rpc("set_owner_mfa_skip", { p_hours: 24 });
+      if (error) throw new Error(error.message);
+      if (!data) throw new Error(t("Temporary 2FA skip is restricted to the owner account."));
+      clearAdminCache(queryClient);
+      const { data: sessionData } = await sb.auth.getSession();
+      const userId = sessionData.session?.user?.id || session?.user?.id;
+      setMfaPending(false);
+      setMfaSetupRequired(false);
+      setMfaEnrollment(null);
+      setProfile(null);
+      setProfileError(null);
+      if (userId) {
+        await loadProfile(userId);
+      } else {
+        setLoading(false);
+      }
+    } catch (err) {
+      setLoading(false);
+      throw err;
+    }
+  }, [loadProfile, queryClient, session?.user?.id]);
+
   const reloadProfile = useCallback(async () => {
     if (session?.user) await loadProfile(session.user.id);
   }, [loadProfile, session]);
@@ -571,10 +607,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       signIn,
       verifyMfa,
       cancelMfa,
+      skipOwnerMfa,
       signOut,
       reloadProfile,
     };
-  }, [session, profile, loading, profileError, mfaPending, mfaSetupRequired, mfaEnrollment, signIn, verifyMfa, startMfaSetup, verifyMfaSetup, cancelMfa, signOut, reloadProfile]);
+  }, [session, profile, loading, profileError, mfaPending, mfaSetupRequired, mfaEnrollment, signIn, verifyMfa, startMfaSetup, verifyMfaSetup, cancelMfa, skipOwnerMfa, signOut, reloadProfile]);
 
   return <AdminAuthContext.Provider value={value}>{children}</AdminAuthContext.Provider>;
 }
@@ -657,7 +694,7 @@ const DEMO_ACCOUNTS = [
 ];
 
 export function AdminLogin() {
-  const { signIn, verifyMfa, cancelMfa, startMfaSetup, verifyMfaSetup, loading, isStaff, mfaPending, mfaSetupRequired, mfaEnrollment } = useAdminAuth();
+  const { signIn, verifyMfa, cancelMfa, skipOwnerMfa, startMfaSetup, verifyMfaSetup, loading, isStaff, mfaPending, mfaSetupRequired, mfaEnrollment } = useAdminAuth();
   const settingsQuery = usePublicSettings();
   const storeName = settingsQuery.data?.storeName ?? "NEFPIXEL";
   const navigate = useNavigate();
@@ -668,6 +705,7 @@ export function AdminLogin() {
   const [show, setShow] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [skipBusy, setSkipBusy] = useState(false);
   const [error, setError] = useState("");
   const codeRef = useRef<HTMLInputElement>(null);
   const setupAttemptedRef = useRef(false);
@@ -841,7 +879,27 @@ export function AdminLogin() {
                 </button>
               </div>
             )}
-            <button type="button" className="adm-btn ghost" disabled={busy} onClick={() => { setError(""); void cancelMfa(); }}>
+            <div className="adm-mfa-skip-box" style={{ marginTop: 16, display: "grid", gap: 8, justifyItems: "stretch" }}>
+              <button
+                type="button"
+                className="adm-btn ghost adm-mfa-skip-btn"
+                disabled={busy || skipBusy}
+                onClick={() => {
+                  if (skipBusy) return;
+                  setError("");
+                  setSkipBusy(true);
+                  void skipOwnerMfa()
+                    .catch((err) => setError(errorMessage(err)))
+                    .finally(() => setSkipBusy(false));
+                }}
+              >
+                {skipBusy ? t("Enabling temporary skip…") : t("Skip setup temporarily (24h, owner only)")}
+              </button>
+              <p className="adm-hint" style={{ textAlign: "center", margin: 0, fontSize: 12 }}>
+                {t("Temporary break-glass for the owner account only: bypasses two-step verification for up to 24 hours so you can access the back office now. Logged in the audit trail — you can end it early from the admin banner.")}
+              </p>
+            </div>
+            <button type="button" className="adm-btn ghost" disabled={busy || skipBusy} onClick={() => { setError(""); void cancelMfa(); }}>
               {t("Use another account")}
             </button>
           </>

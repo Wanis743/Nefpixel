@@ -37,6 +37,7 @@ import { ROLE_LABEL } from "./status";
 import { Badge, Drawer } from "./ui";
 import { adminLocale, t } from "./i18n";
 
+import OwnerMfaSkipBanner from "./components/OwnerMfaSkipBanner";
 interface NavItem {
   to: string;
   label: string;
@@ -207,6 +208,7 @@ export default function AdminLayout() {
         </header>
         <main className="adm-content">
           <NewOrderAlerts />
+          <OwnerMfaSkipBanner />
           <Outlet />
         </main>
       </div>

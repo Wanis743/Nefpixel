@@ -1119,4 +1119,11 @@ export const AR: Record<string, string> = {
   "converted": "تحولت لطلب",
   "View": "عرض",
   "Archive": "أرشفة",
+  "Skip setup temporarily (24h, owner only)": "تخطي الإعداد مؤقتاً (24 ساعة، للمالك فقط)",
+  "Enabling temporary skip…": "جارٍ تفعيل التخطي المؤقت…",
+  "Temporary break-glass for the owner account only: bypasses two-step verification for up to 24 hours so you can access the back office now. Logged in the audit trail — you can end it early from the admin banner.": "وصول طوارئ مؤقت لحساب المالك فقط: يتجاوز التحقق بخطوتين لمدة تصل إلى 24 ساعة للدخول إلى لوحة الإدارة الآن. يُسجَّل في سجل التدقيق — ويمكنك إنهاؤه مبكراً من شريط الإدارة.",
+  "Temporary 2FA skip is active on your owner session until {time}.": "تخطي التحقق الثنائي المؤقت نشط في جلسة المالك حتى الساعة {time}.",
+  "End 2FA skip & sign out": "إنهاء التخطي وتسجيل الخروج",
+  "End the temporary 2FA bypass now? You will be signed out and need 2FA for future logins.": "إنهاء تجاوز التحقق الثنائي المؤقت الآن؟ سيتم تسجيل خروجك وستحتاج إلى التحقق بخطوتين لتسجيل الدخول لاحقاً.",
+  "Temporary 2FA skip is restricted to the owner account.": "تخطي التحقق الثنائي المؤقت مقتصر على حساب المالك فقط.",
 };
