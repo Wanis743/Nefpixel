@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Save } from "lucide-react";
-import { fetchAdminSettings, saveSettings, type SettingsInput } from "../../../lib/adminApi";
+import { fetchAdminSettings, runExpirySweep, saveSettings, type SettingsInput } from "../../../lib/adminApi";
 import { localized } from "../../../lib/format";
 import { errorMessage } from "../../../lib/supabase";
 import type { Localized, StoreSettings } from "../../../lib/types";
@@ -60,6 +60,9 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
   const [currency, setCurrency] = useState(settings.currency);
   const [defaultLang, setDefaultLang] = useState<"fr" | "en" | "ar">(settings.defaultLang);
   const [freeShippingThreshold, setFreeShippingThreshold] = useState(String(settings.freeShippingThreshold));
+  const [pendingExpiry, setPendingExpiry] = useState(String(settings.pendingOrderExpiryHours || 48));
+  const [sweepBusy, setSweepBusy] = useState(false);
+  const [sweepMsg, setSweepMsg] = useState("");
   const [codEnabled, setCodEnabled] = useState(settings.codEnabled);
   const [cibEnabled, setCibEnabled] = useState(settings.cibEnabled);
   const [edahabiaEnabled, setEdahabiaEnabled] = useState(settings.edahabiaEnabled);
@@ -115,6 +118,7 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
       currency: currency.trim().toUpperCase(),
       defaultLang,
       freeShippingThreshold: threshold,
+      pendingOrderExpiryHours: Math.max(1, Math.min(720, Math.round(Number(pendingExpiry) || 48))),
       codEnabled,
       cibEnabled,
       edahabiaEnabled,
@@ -262,6 +266,31 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
               {t("Free shipping threshold (DA)")}<input type="number" min="0" step="1" value={freeShippingThreshold} onChange={(e) => setFreeShippingThreshold(e.target.value)} />
             </label>
             <p className="adm-hint">{t("Set to 0 to disable free shipping. Per-wilaya fees are managed on the Delivery page.")}</p>
+            <label>
+              {t("Auto-release pending reservations after (hours)")}
+              <input type="number" min="1" max="720" step="1" value={pendingExpiry} onChange={(e) => setPendingExpiry(e.target.value)} />
+            </label>
+            <p className="adm-hint">{t("Unconfirmed unpaid pending orders older than this window are cancelled automatically (stock released) — also runs automatically when new orders arrive.")}</p>
+            <button
+              type="button"
+              className="adm-btn ghost sm"
+              disabled={sweepBusy}
+              onClick={async () => {
+                setSweepBusy(true);
+                setSweepMsg("");
+                try {
+                  const n = await runExpirySweep();
+                  setSweepMsg(t("{n} stale pending order(s) released.", { n }));
+                } catch (e) {
+                  setSweepMsg(errorMessage(e));
+                } finally {
+                  setSweepBusy(false);
+                }
+              }}
+            >
+              {sweepBusy ? t("Running…") : t("Run expiry sweep now")}
+            </button>
+            {sweepMsg && <p className="adm-hint">{sweepMsg}</p>}
           </div>
         </section>
 

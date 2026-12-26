@@ -65,6 +65,7 @@ export interface Product {
   description: Localized;
   specs: string[];
   attributes: Record<string, unknown>;
+  supplierId: string | null;
   price: number;
   compareAtPrice: number | null;
   costPrice: number;
@@ -161,6 +162,7 @@ export interface StoreSettings {
   aiNumber: string;
   supportHours: string;
   defaultLang: Lang;
+  pendingOrderExpiryHours: number;
   updatedAt: string;
 }
 
@@ -322,6 +324,7 @@ export interface OrderItem {
   imageUrl: string | null;
   unitPrice: number;
   unitCost: number;
+  serials: string[];
   quantity: number;
   lineTotal: number;
   specs: string[];
@@ -443,6 +446,8 @@ export interface TrackedOrder {
   deliveryDaysMin: number;
   deliveryDaysMax: number;
   items: {
+    id?: number;
+    product_id?: string;
     product_name: string;
     product_brand: string;
     image_url: string | null;
@@ -474,5 +479,15 @@ export interface PlaceOrderResult {
   status: OrderStatus;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  createdAt: string;
+}
+
+export interface RmaTicket {
+  reference: string;
+  orderItemId: number | null;
+  productName: string;
+  reason: string;
+  status: string;
+  customerNote: string;
   createdAt: string;
 }

@@ -341,6 +341,7 @@ export interface ProductInput {
   description: Localized;
   specs: string[];
   attributes?: Record<string, unknown>;
+  supplierId?: string | null;
   price: number;
   compareAtPrice: number | null;
   costPrice: number;
@@ -375,6 +376,7 @@ function productPayload(input: ProductInput) {
     description: input.description,
     specs: input.specs,
     ...(input.attributes ? { attributes: input.attributes } : {}),
+    ...(input.supplierId !== undefined ? { supplier_id: input.supplierId } : {}),
     price: input.price,
     compare_at_price: input.compareAtPrice,
     cost_price: input.costPrice,
@@ -796,6 +798,7 @@ export interface SettingsInput {
   aiNumber: string;
   supportHours: string;
   defaultLang: "fr" | "en" | "ar";
+  pendingOrderExpiryHours: number;
 }
 
 export async function saveSettings(input: SettingsInput): Promise<StoreSettings> {
@@ -827,6 +830,7 @@ export async function saveSettings(input: SettingsInput): Promise<StoreSettings>
       ai_number: input.aiNumber.trim(),
       support_hours: input.supportHours.trim(),
       default_lang: input.defaultLang,
+      pending_order_expiry_hours: input.pendingOrderExpiryHours,
     })
     .eq("id", 1)
     .select("*");
@@ -959,3 +963,167 @@ export async function deleteStaffAccount(userId: string): Promise<void> {
 }
 
 export type { PaymentMethod };
+
+export interface ManualOrderPayload {
+  customer: {
+    full_name: string;
+    phone: string;
+    email?: string;
+    wilaya_code: string;
+    city_id?: number;
+    address: string;
+  };
+  delivery: { method: "home" | "relay" };
+  items: { product_id: string; quantity: number }[];
+  payment_method: string;
+  payment_status: string;
+  source: "phone" | "walk-in";
+  status: "pending" | "confirmed";
+  notes: string;
+  delivery_fee_override?: number;
+}
+
+export interface ManualOrderResult {
+  orderId: string;
+  orderNumber: string;
+  total: number;
+  status: string;
+  channel: string;
+}
+
+export async function createManualOrder(input: ManualOrderPayload): Promise<ManualOrderResult> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.rpc("admin_create_order", { p_order: input });
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as Record<string, any>;
+  return {
+    orderId: String(r.order_id),
+    orderNumber: String(r.order_number),
+    total: Number(r.total ?? 0),
+    status: String(r.status || ""),
+    channel: String(r.channel || input.source),
+  };
+}
+
+export async function setOrderItemSerials(itemId: number, serials: string[]): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.rpc("admin_set_item_serials", { p_order_item_id: itemId, p_serials: serials });
+  if (error) throw new Error(error.message);
+}
+
+export interface SupplierRow {
+  id: string;
+  name: string;
+  phone: string;
+  leadTimeDays: number;
+  notes: string;
+  isActive: boolean;
+}
+
+function mapSupplier(r: Record<string, any>): SupplierRow {
+  return {
+    id: String(r.id),
+    name: String(r.name || ""),
+    phone: String(r.phone || ""),
+    leadTimeDays: Number(r.lead_time_days ?? 7),
+    notes: String(r.notes || ""),
+    isActive: Boolean(r.is_active),
+  };
+}
+
+export async function fetchSuppliers(): Promise<SupplierRow[]> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.from("suppliers").select("*").order("name", { ascending: true }).limit(500);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, any>[]).map(mapSupplier);
+}
+
+export async function createSupplier(input: { name: string; phone: string; leadTimeDays: number }): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from("suppliers").insert({
+    name: input.name.trim().slice(0, 120),
+    phone: input.phone.trim().slice(0, 30),
+    lead_time_days: Math.max(0, Math.min(180, Math.floor(input.leadTimeDays))),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function setSupplierActive(id: string, isActive: boolean): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from("suppliers").update({ is_active: isActive }).eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteSupplier(id: string): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from("suppliers").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function assignProductSupplier(productId: string, supplierId: string | null): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.from("products").update({ supplier_id: supplierId }).eq("id", productId).select("id");
+  if (error) throw new Error(error.message);
+}
+
+export interface RmaAdminRow {
+  id: string;
+  reference: string;
+  orderId: string;
+  reason: string;
+  status: string;
+  customerNote: string;
+  createdAt: string;
+}
+
+export async function fetchAdminRmaRequests(): Promise<RmaAdminRow[]> {
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from("rma_requests")
+    .select("id,reference,order_id,reason,status,customer_note,created_at")
+    .order("created_at", { ascending: false })
+    .limit(100);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, any>[]).map((r) => ({
+    id: String(r.id),
+    reference: String(r.reference || ""),
+    orderId: String(r.order_id || ""),
+    reason: String(r.reason || ""),
+    status: String(r.status || "requested"),
+    customerNote: String(r.customer_note || ""),
+    createdAt: String(r.created_at || ""),
+  }));
+}
+
+export async function adminUpdateRmaStatus(id: string, status: string, customerNote: string): Promise<void> {
+  const sb = requireSupabase();
+  const { error } = await sb.rpc("admin_update_rma_status", {
+    p_id: id,
+    p_status: status,
+    p_customer_note: customerNote,
+    p_internal_note: "",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function runExpirySweep(): Promise<number> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.rpc("admin_expire_stale_orders");
+  if (error) throw new Error(error.message);
+  return Number(data ?? 0);
+}
+
+export async function fetchRecentOrderTick(): Promise<{ id: string; orderNumber: string; total: number }[]> {
+  const sb = requireSupabase();
+  const { data, error } = await sb
+    .from("orders")
+    .select("id,order_number,total,created_at")
+    .order("created_at", { ascending: false })
+    .limit(5);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, any>[]).map((r) => ({
+    id: String(r.id),
+    orderNumber: String(r.order_number || ""),
+    total: Number(r.total ?? 0),
+  }));
+}

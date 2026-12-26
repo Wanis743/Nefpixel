@@ -770,6 +770,11 @@ function ProductForm({
   const [attrTdpW, setAttrTdpW] = useState(product?.attributes?.tdpW ? String(product.attributes.tdpW) : "");
   const [attrVramGb, setAttrVramGb] = useState(product?.attributes?.vramGb ? String(product.attributes.vramGb) : "");
   const [attrRamGb, setAttrRamGb] = useState(product?.attributes?.ramCapacityGb ? String(product.attributes.ramCapacityGb) : "");
+  const [fcCost, setFcCost] = useState("");
+  const [fcCurrency, setFcCurrency] = useState("USD");
+  const [fcRate, setFcRate] = useState("");
+  const [fcExtra, setFcExtra] = useState("10");
+  const [fcMargin, setFcMargin] = useState("20");
   const [shortDescription, setShortDescription] = useState<Localized>(product?.shortDescription ?? { ...EMPTY_LOCALIZED });
   const [description, setDescription] = useState<Localized>(product?.description ?? { ...EMPTY_LOCALIZED });
   const [error, setError] = useState("");
@@ -898,6 +903,40 @@ function ProductForm({
           </select>
         </label>
       </div>
+
+      <details className="adm-panel">
+        <summary>{t("Landed cost calculator (USD/EUR → DZD)")}</summary>
+        {(() => {
+          const landed = (Number(fcCost) || 0) * (Number(fcRate) || 0) * (1 + (Number(fcExtra) || 0) / 100);
+          const suggestedPrice = landed > 0 ? Math.ceil(landed / Math.max(0.05, 1 - (Number(fcMargin) || 0) / 100)) : 0;
+          const selling = Number(price) || 0;
+          return (
+            <div className="stack" style={{ marginTop: 10, gap: 8 }}>
+              <div className="adm-form-row three">
+                <label>{t("Foreign unit cost")}<input type="number" min="0" step="0.01" value={fcCost} onChange={(e) => setFcCost(e.target.value)} placeholder="180" /></label>
+                <label>{t("Currency")}<select value={fcCurrency} onChange={(e) => setFcCurrency(e.target.value)}><option value="USD">USD</option><option value="EUR">EUR</option></select></label>
+                <label>{t("Exchange rate (DZD per unit)")}<input type="number" min="0" step="0.01" value={fcRate} onChange={(e) => setFcRate(e.target.value)} placeholder="245" /></label>
+              </div>
+              <div className="adm-form-row">
+                <label>{t("Customs + shipping (%)")}<input type="number" min="0" step="0.5" value={fcExtra} onChange={(e) => setFcExtra(e.target.value)} /></label>
+                <label>{t("Target margin (%)")}<input type="number" min="1" max="90" step="0.5" value={fcMargin} onChange={(e) => setFcMargin(e.target.value)} /></label>
+              </div>
+              {landed > 0 && (
+                <p className="adm-hint">
+                  {t("Landed cost")}: <b>{formatMoney(Math.round(landed), adminLang())}</b> · {t("Suggested price")}: <b>{formatMoney(suggestedPrice, adminLang())}</b> ({fcCurrency})
+                </p>
+              )}
+              {landed > 0 && selling > 0 && selling < landed && (
+                <p className="adm-form-error">{t("Warning: current selling price is below landed cost!")}</p>
+              )}
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button type="button" className="adm-btn ghost sm" disabled={landed <= 0} onClick={() => setCostPrice(String(Math.round(landed)))}>{t("Use as cost price")}</button>
+                <button type="button" className="adm-btn primary sm" disabled={landed <= 0} onClick={() => { setCostPrice(String(Math.round(landed))); setPrice(String(suggestedPrice)); }}>{t("Apply cost & suggested price")}</button>
+              </div>
+            </div>
+          );
+        })()}
+      </details>
 
       <div className="adm-form-row three">
         <label>

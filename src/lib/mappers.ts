@@ -83,6 +83,7 @@ export const mapProduct = (r: Row): Product => ({
   description: loc(r.description),
   specs: strings(r.specs),
   attributes: r.attributes && typeof r.attributes === "object" ? (r.attributes as Record<string, unknown>) : {},
+  supplierId: r.supplier_id ?? null,
   price: num(r.price),
   compareAtPrice: numOrNull(r.compare_at_price),
   costPrice: num(r.cost_price),
@@ -179,6 +180,7 @@ export const mapSettings = (r: Row): StoreSettings => ({
   aiNumber: r.ai_number ?? "",
   supportHours: r.support_hours ?? "",
   defaultLang: ["fr", "en", "ar"].includes(r.default_lang) ? r.default_lang : "en",
+  pendingOrderExpiryHours: num(r.pending_order_expiry_hours, 48),
   updatedAt: iso(r.updated_at),
 });
 
@@ -308,6 +310,7 @@ export const mapOrderItem = (r: Row): OrderItem => ({
   imageUrl: r.image_url ?? null,
   unitPrice: num(r.unit_price),
   unitCost: num(r.unit_cost),
+  serials: strings(r.serials),
   quantity: num(r.quantity),
   lineTotal: num(r.line_total),
   specs: strings(r.specs),

@@ -2,6 +2,9 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, History, MessageSquare, ShieldAlert } from "lucide-react";
 import {
+  fetchAdminRmaRequests,
+  adminUpdateRmaStatus,
+  fetchAllOrders,
   fetchAllProducts,
   fetchAuditLog,
   fetchPendingRestockRequests,
@@ -11,6 +14,7 @@ import { formatDateTime, formatMoney } from "../../../lib/format";
 import { errorMessage } from "../../../lib/supabase";
 import { usePublicSettings } from "../../../lib/usePublicSettings";
 import { Badge, PageHeader } from "../ui";
+import { useToast } from "../../../components/Toast";
 import { adminLang, t } from "../i18n";
 
 function formatVal(value: unknown): string {
@@ -124,6 +128,8 @@ export default function Activity() {
         )}
       </section>
 
+      <RmaAdminSection />
+
       <section className="adm-card adm-table-card">
         <div className="adm-card-head" style={{ padding: "14px 18px" }}>
           <h2>
@@ -195,5 +201,94 @@ export default function Activity() {
         )}
       </section>
     </>
+  );
+}
+
+const RMA_STATUSES = ["requested", "received", "inspecting", "replaced", "refunded", "rejected"];
+
+function RmaAdminSection() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const rmaQuery = useQuery({ queryKey: ["admin", "rma-requests"], queryFn: fetchAdminRmaRequests });
+  const ordersQuery = useQuery({ queryKey: ["admin", "orders"], queryFn: fetchAllOrders });
+  const [notes, setNotes] = useState<Record<string, string>>({});
+
+  const orderNumberById = useMemo(
+    () => new Map((ordersQuery.data ?? []).map((o) => [o.id, o.orderNumber])),
+    [ordersQuery.data],
+  );
+
+  const mut = useMutation({
+    mutationFn: ({ id, status, note }: { id: string; status: string; note: string }) =>
+      adminUpdateRmaStatus(id, status, note),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin", "rma-requests"] });
+      toast.push(t("RMA updated."));
+    },
+    onError: (e) => toast.push(errorMessage(e), "error"),
+  });
+
+  return (
+    <section className="adm-card adm-table-card">
+      <div className="adm-card-head" style={{ padding: "14px 18px" }}>
+        <h2>{t("Returns & warranty requests (RMA)")}</h2>
+        <Badge tone="pink">{rmaQuery.data?.length ?? 0}</Badge>
+      </div>
+      {rmaQuery.isLoading ? (
+        <p style={{ padding: 18 }}>{t("Loading RMA requests…")}</p>
+      ) : rmaQuery.isError ? (
+        <p style={{ padding: 18 }}>{errorMessage(rmaQuery.error)}</p>
+      ) : !rmaQuery.data?.length ? (
+        <p style={{ padding: 18 }}>{t("No RMA requests yet.")}</p>
+      ) : (
+        <div className="adm-table-wrap">
+          <table className="adm-table">
+            <thead>
+              <tr>
+                <th>{t("Reference")}</th>
+                <th>{t("Order")}</th>
+                <th>{t("Reason")}</th>
+                <th>{t("Status")}</th>
+                <th>{t("Note to customer")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rmaQuery.data.map((r) => (
+                <tr key={r.id}>
+                  <td><code>{r.reference}</code><small>{formatDateTime(r.createdAt, adminLang())}</small></td>
+                  <td dir="ltr">{orderNumberById.get(r.orderId) || r.orderId.slice(0, 8)}</td>
+                  <td style={{ maxWidth: 260 }}>{r.reason}</td>
+                  <td>
+                    <select value={r.status} onChange={(e) => mut.mutate({ id: r.id, status: e.target.value, note: notes[r.id] ?? r.customerNote })}>
+                      {RMA_STATUSES.map((st) => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <div className="row" style={{ gap: 6 }}>
+                      <input
+                        value={notes[r.id] ?? r.customerNote}
+                        onChange={(e) => setNotes((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                        placeholder={t("Message shown on tracking…")}
+                        style={{ minWidth: 180, fontSize: 12, padding: "5px 8px" }}
+                      />
+                      <button
+                        type="button"
+                        className="adm-btn ghost sm"
+                        disabled={mut.isPending}
+                        onClick={() => mut.mutate({ id: r.id, status: r.status, note: notes[r.id] ?? r.customerNote })}
+                      >
+                        {t("Save")}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

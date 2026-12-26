@@ -9,6 +9,7 @@ import StorefrontPage from "./features/storefront/StorefrontPage";
 import ProductPage from "./features/storefront/ProductPage";
 import TrackPage from "./features/storefront/TrackPage";
 import LegalPage from "./features/storefront/LegalPage";
+import BuildQuotePage from "./features/storefront/BuildQuotePage";
 import StorefrontShell from "./features/storefront/StorefrontShell";
 import { useSmoothScroll } from "./lib/smoothScroll";
 import { trackMetaEvent } from "./lib/metaPixel";
@@ -36,6 +37,7 @@ const Content = lazy(() => import("./features/admin/pages/Content"));
 const Reviews = lazy(() => import("./features/admin/pages/Reviews"));
 const Newsletter = lazy(() => import("./features/admin/pages/Newsletter"));
 const Settings = lazy(() => import("./features/admin/pages/Settings"));
+const Suppliers = lazy(() => import("./features/admin/pages/Suppliers"));
 const Activity = lazy(() => import("./features/admin/pages/Activity"));
 const Staff = lazy(() => import("./features/admin/pages/Staff"));
 
@@ -87,6 +89,14 @@ export default function App() {
                   element={
                     <StorefrontShell>
                       <ProductPage />
+                    </StorefrontShell>
+                  }
+                />
+                <Route
+                  path="/build"
+                  element={
+                    <StorefrontShell>
+                      <BuildQuotePage />
                     </StorefrontShell>
                   }
                 />
@@ -148,6 +158,14 @@ export default function App() {
                     element={
                       <RoleGate min="manager">
                         <Inventory />
+                      </RoleGate>
+                    }
+                  />
+                  <Route
+                    path="suppliers"
+                    element={
+                      <RoleGate min="manager">
+                        <Suppliers />
                       </RoleGate>
                     }
                   />

@@ -1,0 +1,10 @@
+# Supabase project configuration for Edge Functions.
+# project_id matches the hosted Supabase project ref.
+project_id = "zclwdwelaoyzkmdrsygk"
+
+[functions.staff-admin]
+verify_jwt = true
+
+[functions.order-notify]
+# Authenticated by the shared x-webhook-secret header inside the function (called via pg_net).
+verify_jwt = false

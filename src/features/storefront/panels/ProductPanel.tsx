@@ -44,6 +44,8 @@ export default function ProductPanel({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const [reviewOrderNumber, setReviewOrderNumber] = useState("");
+  const [reviewPhone, setReviewPhone] = useState("");
   const [activeImage, setActiveImage] = useState<string | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
   const product = productOverride ?? currentProduct;
@@ -51,14 +53,16 @@ export default function ProductPanel({
 
   const reviewMutation = useMutation({
     mutationFn: submitReview,
-    onSuccess: () => {
+    onSuccess: (data) => {
       setSubmitted(true);
       setAuthor("");
       setTitle("");
       setBody("");
       setRating(5);
       toast.push(
-        t("Merci ! Votre avis sera publié après validation.", "Thanks! Your review will appear after moderation.", "شكرا! سيظهر تقييمك بعد المراجعة."),
+        data?.isVerified
+          ? t("Avis vérifié envoyé ! Il apparaîtra après validation.", "Verified review submitted! It will appear after moderation.", "تم إرسال تقييمك الموثّق! سيظهر بعد المراجعة.")
+          : t("Merci ! Votre avis sera publié après validation.", "Thanks! Your review will appear after moderation.", "شكرا! سيظهر تقييمك بعد المراجعة."),
       );
     },
     onError: (err) => toast.push(errorText(err), "error"),
@@ -97,6 +101,8 @@ export default function ProductPanel({
       rating,
       title,
       body,
+      orderNumber: reviewOrderNumber.trim() || undefined,
+      phone: reviewPhone.trim() || undefined,
     });
   }
 
@@ -229,7 +235,7 @@ export default function ProductPanel({
             {reviews.map((review) => (
               <article key={review.id} className="review">
                 <div className="spread">
-                  <b>{review.authorName}</b>
+                  <b>{review.authorName}</b>{review.isVerified && <span className="verified-review-tag">✓ {t("Achat vérifié", "Verified purchase", "شراء موثّق")}</span>}
                   <span className="stars" aria-label={`${review.rating}/5`}>
                     {Array.from({ length: 5 }).map((_, index) => (
                       <Star key={index} size={14} fill={index < review.rating ? "currentColor" : "none"} />
@@ -256,6 +262,16 @@ export default function ProductPanel({
               {t("Votre nom", "Your name", "اسمك")}
               <input value={author} onChange={(e) => setAuthor(e.target.value)} required minLength={2} maxLength={80} autoComplete="name" />
             </label>
+            <div className="adm-form-row" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label>
+                {t("N° commande (vérifié)", "Order no. (verified)", "رقم الطلب (للتوثيق)")}
+                <input value={reviewOrderNumber} onChange={(e) => setReviewOrderNumber(e.target.value)} dir="ltr" placeholder="NP-… (optionnel)" maxLength={32} />
+              </label>
+              <label>
+                {t("Téléphone commande", "Order phone", "هاتف الطلب")}
+                <input value={reviewPhone} onChange={(e) => setReviewPhone(e.target.value)} dir="ltr" placeholder="0550…" maxLength={20} />
+              </label>
+            </div>
             <div>
               <span className="field-label">{t("Note", "Rating", "التقييم")}</span>
               <div className="star-picker" role="radiogroup" aria-label={t("Note", "Rating", "التقييم")}>

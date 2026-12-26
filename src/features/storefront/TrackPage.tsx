@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
 import { ORDER_STEPS, paymentLabel, statusLabel } from "./orderStatus";
-import { cancelGuestOrder, trackOrder } from "../../lib/storefrontApi";
+import { cancelGuestOrder, requestRma, trackOrder, trackRma } from "../../lib/storefrontApi";
 import { useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "../../lib/supabase";
 import { formatDate, formatDateTime, localized } from "../../lib/format";
@@ -227,6 +227,7 @@ export default function TrackPage() {
       {tracked && (
         <TrackResult
           tracked={tracked}
+          customerPhone={submitted?.phone || phone}
           copied={copied}
           onCopy={copyTracking}
           refreshing={query.isFetching}
@@ -282,6 +283,7 @@ export default function TrackPage() {
 }
 
 function TrackResult({
+  customerPhone,
   tracked,
   copied,
   onCopy,
@@ -295,6 +297,7 @@ function TrackResult({
   cancelBusy,
   onCancelOrder,
 }: {
+  customerPhone: string;
   tracked: TrackedOrder;
   copied: boolean;
   onCopy: () => void;
@@ -309,6 +312,20 @@ function TrackResult({
   onCancelOrder: () => void;
 }) {
   const terminal = tracked.status === "cancelled" || tracked.status === "returned";
+  const { settings } = useStorefront();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [rmaItemId, setRmaItemId] = useState<number | "">("");
+  const [rmaReason, setRmaReason] = useState("");
+  const [rmaBusy, setRmaBusy] = useState(false);
+  const rmaQuery = useQuery({
+    queryKey: ["track-rma", tracked.orderNumber, customerPhone],
+    queryFn: () => trackRma(tracked.orderNumber, customerPhone),
+    enabled: Boolean(customerPhone),
+    retry: false,
+  });
+  const itemOptions = tracked.items.filter((i) => typeof i.id === "number");
+  const pendingExpiryIso = new Date(new Date(tracked.createdAt).getTime() + (settings.pendingOrderExpiryHours || 48) * 3600_000).toISOString();
   const currentStep = ORDER_STEPS.indexOf(tracked.status);
   const stepDate = (status: OrderStatus) => tracked.events.find((e) => e.status === status)?.created_at ?? null;
 
@@ -357,6 +374,7 @@ function TrackResult({
           <>
           {tracked.status === "pending" && (
             <div className="track-cancel-box">
+              <p className="soft-text">{t("Réservation valable jusqu’à", "Stock held until", "المخزون محجوز حتى")} <b>{formatDateTime(pendingExpiryIso, langKey)}</b></p>
               {cancelConfirm ? (
                 <div className="soft track-cancel-confirm">
                   <b>{t("Confirmer l'annulation de la commande ?", "Confirm cancelling this order?", "تأكيد إلغاء الطلب؟")}</b>
@@ -392,6 +410,67 @@ function TrackResult({
           </ol>
           </>
         )}
+
+        {(rmaQuery.data?.length || tracked.status === "delivered") ? (
+          <section className="soft track-rma-section" style={{ padding: 14, borderRadius: 12, marginBottom: 14 }}>
+            <b>{t("Retours & garantie (RMA)", "Returns & warranty (RMA)", "الإرجاع والضمان (RMA)")}</b>
+            {rmaQuery.data?.map((r) => (
+              <div key={r.reference} style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid rgba(0,0,0,0.08)" }}>
+                <div className="spread">
+                  <code dir="ltr">{r.reference}</code>
+                  <span className="chip">{r.status}</span>
+                </div>
+                {r.productName && <small>{r.productName}</small>}
+                {r.customerNote && <p style={{ margin: "4px 0 0" }}>{r.customerNote}</p>}
+              </div>
+            ))}
+            {tracked.status === "delivered" && itemOptions.length > 0 && (
+              <form
+                className="stack"
+                style={{ marginTop: 10 }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (rmaBusy || rmaReason.trim().length < 5) return;
+                  const chosenId = rmaItemId === "" ? itemOptions[0].id : Number(rmaItemId);
+                  if (!chosenId) return;
+                  setRmaBusy(true);
+                  try {
+                    const res = await requestRma({
+                      orderNumber: tracked.orderNumber,
+                      phone: customerPhone,
+                      orderItemId: chosenId,
+                      reason: rmaReason,
+                    });
+                    toast.push(t(`Demande envoyée (${res.reference}).`, `Request sent (${res.reference}).`, `تم إرسال الطلب (${res.reference}).`));
+                    setRmaReason("");
+                    setRmaItemId("");
+                    void queryClient.invalidateQueries({ queryKey: ["track-rma"] });
+                  } catch (err) {
+                    toast.push(err instanceof Error ? err.message : "Request failed", "error");
+                  } finally {
+                    setRmaBusy(false);
+                  }
+                }}
+              >
+                <label>
+                  {t("Article concerné", "Item", "القطعة المعنية")}
+                  <select value={rmaItemId} onChange={(e) => setRmaItemId(e.target.value ? Number(e.target.value) : "")}>
+                    {itemOptions.map((it) => (
+                      <option key={it.id} value={it.id}>{it.product_name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  {t("Motif du retour / problème", "Issue / return reason", "سبب الإرجاع أو العطل")}
+                  <textarea rows={3} value={rmaReason} onChange={(e) => setRmaReason(e.target.value)} minLength={5} maxLength={1000} required />
+                </label>
+                <button type="submit" className="chip" disabled={rmaBusy} aria-busy={rmaBusy}>
+                  {rmaBusy ? t("Envoi…", "Sending…", "جارٍ الإرسال…") : t("Envoyer la demande", "Submit request", "إرسال الطلب")}
+                </button>
+              </form>
+            )}
+          </section>
+        ) : null}
 
         <div className="track-info-grid">
           <div className="soft track-info">

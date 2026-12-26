@@ -683,6 +683,139 @@ const markedRestock = await asRole("authenticated", MANAGER_ID, (tx) =>
 check("staff can mark restock alerts as notified", Number(markedRestock.rows[0]?.r?.updated) === 1);
 await db.query("update public.products set stock = 12 where id = '30000000-0000-4000-8000-000000000005'");
 
+console.log("Batch 3: manual POS orders, verified reviews, RMA & serials, auto-expiry, suppliers");
+const PID_A = "30000000-0000-4000-8000-000000000001";
+const PID_B = "30000000-0000-4000-8000-000000000005";
+
+// 1. Manual staff order creation
+await expectFail("anon cannot create manual POS orders", () =>
+  asRole("anon", null, (tx) => rpc(tx, "admin_create_order", { p_order: {} })),
+);
+const manualPayload = {
+  customer: { full_name: "Phone Buyer", phone: "0551113333", wilaya_code: "16", address: "12 Rue Didouche" },
+  delivery: { method: "home" },
+  items: [{ product_id: PID_A, quantity: 2 }],
+  payment_method: "cod",
+  payment_status: "paid",
+  source: "walk-in",
+  status: "confirmed",
+  notes: "POS sale",
+  delivery_fee_override: 0,
+};
+const stockBeforePos = Number((await db.query("select stock from public.products where id=$1", [PID_A])).rows[0].stock);
+const posOrder = await asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, "admin_create_order", { p_order: manualPayload }));
+const stockAfterPos = Number((await db.query("select stock from public.products where id=$1", [PID_A])).rows[0].stock);
+check("staff creates walk-in POS order with server prices & fee override", /^NP-/.test(posOrder.order_number) && Number(posOrder.subtotal) > 0 && Number(posOrder.delivery_fee) === 0 && posOrder.status === "confirmed", JSON.stringify(posOrder));
+check("POS order decrements stock by exact quantity", stockAfterPos === stockBeforePos - 2);
+const posMeta = await db.query("select source, payment_status, (select product_brand from order_items where order_id=o.id limit 1) as brand, (select unit_cost from order_items where order_id=o.id limit 1) as cost from orders o where id=$1", [posOrder.order_id]);
+check("POS order records admin source, walk-in channel, paid status, brand and cost snapshot", posMeta.rows[0]?.source === "admin" && posOrder.channel === "walk-in" && posMeta.rows[0]?.payment_status === "paid" && Number(posMeta.rows[0]?.cost) > 0 && Boolean(posMeta.rows[0]?.brand), JSON.stringify({ meta: posMeta.rows[0], ch: posOrder.channel }));
+await expectFail("manual order rejects quantity exceeding stock", () =>
+  asRole("authenticated", MANAGER_ID, (tx) =>
+    rpc(tx, "admin_create_order", { p_order: { ...manualPayload, items: [{ product_id: PID_A, quantity: 999999 }] } }),
+  ),
+);
+await expectFail("manual order rejects storefront source spoofing", () =>
+  asRole("authenticated", MANAGER_ID, (tx) =>
+    rpc(tx, "admin_create_order", { p_order: { ...manualPayload, source: "storefront" } }),
+  ),
+);
+
+// 2. Verified purchase reviews
+const seedOrder = await db.query("select order_number, customer_phone from public.orders where id = '50000000-0000-4000-8000-000000000001'");
+const seedOrderNumber = seedOrder.rows[0].order_number;
+const seedOrderPhone = seedOrder.rows[0].customer_phone;
+const vReview = await asAnonIp("203.0.114.10", (tx) =>
+  rpc(tx, "submit_review", { p_product_id: PID_A, p_author_name: "Karim B.", p_rating: 5, p_title: "Solid", p_body: "Excellent machine, runs everything smoothly.", p_order_number: seedOrderNumber, p_phone: seedOrderPhone }),
+);
+check("review with matching delivered order is verified", vReview.is_verified === true, JSON.stringify(vReview));
+await expectFail("second verified review for same order item is rejected", () =>
+  asAnonIp("203.0.114.11", (tx) =>
+    rpc(tx, "submit_review", { p_product_id: PID_A, p_author_name: "Karim B.", p_rating: 5, p_title: "Again", p_body: "Trying to post a duplicate verified review.", p_order_number: seedOrderNumber, p_phone: seedOrderPhone }),
+  ),
+);
+await expectFail("unverified order or wrong phone review rejected", () =>
+  asAnonIp("203.0.114.12", (tx) =>
+    rpc(tx, "submit_review", { p_product_id: PID_A, p_author_name: "Imposter", p_rating: 1, p_title: "Fake", p_body: "Trying to fake a verified purchase review.", p_order_number: seedOrderNumber, p_phone: "0599999999" }),
+  ),
+);
+const plainReview = await asAnonIp("203.0.114.13", (tx) =>
+  rpc(tx, "submit_review", { p_product_id: PID_A, p_author_name: "Guest Viewer", p_rating: 4, p_title: "Looks good", p_body: "Nice design without buying here." }),
+);
+check("legacy unverified review without order info still works", plainReview.is_verified === false && plainReview.status === "pending");
+
+// 3. RMA & serials
+const itemRow = await db.query("select id from public.order_items where order_id = '50000000-0000-4000-8000-000000000001' and product_id = $1 limit 1", [PID_A]);
+const itemId = Number(itemRow.rows[0].id);
+const serialRes = await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("select public.admin_set_item_serials($1::bigint, $2::text[]) as s", [itemId, ["SN-001", "SN-001", " SN-002 "]]),
+);
+check("staff sets cleaned deduplicated item serials via RPC", JSON.stringify(serialRes.rows[0].s) === JSON.stringify(["SN-001", "SN-002"]), JSON.stringify(serialRes.rows[0]));
+
+const rma1 = await asAnonIp("203.0.114.20", (tx) =>
+  rpc(tx, "request_rma", { p_order_number: seedOrderNumber, p_phone: seedOrderPhone, p_order_item_id: itemId, p_reason: "Fan makes loud noise after two months of use." }),
+);
+check("guest submits RMA request on delivered order item", rma1.ok === true && String(rma1.reference).startsWith("RMA-"), JSON.stringify(rma1));
+await expectFail("RMA request on non-delivered order is rejected", () =>
+  asAnonIp("203.0.114.21", (tx) =>
+    rpc(tx, "request_rma", { p_order_number: posOrder.order_number, p_phone: "0551113333", p_order_item_id: itemId, p_reason: "Trying on non delivered order" }),
+  ),
+);
+await expectFail("anon cannot select rma_requests table directly", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.rma_requests")),
+);
+const trackRmaOk = await asAnonIp("203.0.114.22", (tx) => rpc(tx, "track_rma", { p_order_number: seedOrderNumber, p_phone: seedOrderPhone }));
+const trackRmaBad = await asAnonIp("203.0.114.23", (tx) => rpc(tx, "track_rma", { p_order_number: seedOrderNumber, p_phone: "0599999999" }));
+check("track_rma returns own RMAs only to matching phone", Array.isArray(trackRmaOk) && trackRmaOk.length >= 1 && Array.isArray(trackRmaBad) && trackRmaBad.length === 0);
+const rmaId = (await db.query("select id from public.rma_requests where reference = $1", [rma1.reference])).rows[0].id;
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  rpc(tx, "admin_update_rma_status", { p_id: rmaId, p_status: "received", p_customer_note: "Bring it to the shop or send via courier.", p_internal_note: "Checked box on arrival" }),
+);
+const trackRmaAfter = await asAnonIp("203.0.114.24", (tx) => rpc(tx, "track_rma", { p_order_number: seedOrderNumber, p_phone: seedOrderPhone }));
+check("customer sees updated RMA status and staff note", trackRmaAfter.some(r => r.reference === rma1.reference && r.status === "received" && r.customer_note.includes("courier")));
+await expectFail("admin_update_rma_status rejects unknown status", () =>
+  asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, "admin_update_rma_status", { p_id: rmaId, p_status: "bogus" })),
+);
+const trackedItemIds = await asAnonIp("203.0.114.25", (tx) => rpc(tx, "track_order", { p_order_number: seedOrderNumber, p_phone: seedOrderPhone }));
+check("track_order items expose item id for review/RMA UI", trackedItemIds && trackedItemIds.items.length > 0 && "id" in trackedItemIds.items[0]);
+
+// 4. Auto-expiry of stale pending orders
+const stockBeforeStale = Number((await db.query("select stock from public.products where id=$1", [PID_A])).rows[0].stock);
+const staleOrder = await placeGuestOrder("0557776665", "203.0.114.30", "stale-order-idem-00001", 2);
+const freshPending = await placeGuestOrder("0557776666", "203.0.114.31", "fresh-order-idem-0001", 1);
+await db.query("update public.orders set created_at = now() - interval '4 days' where id = $1", [staleOrder.order_id]);
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.store_settings set pending_order_expiry_hours = 48 where id = 1 returning id"),
+);
+const expiredCount = await asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, "admin_expire_stale_orders"));
+const staleRow = await db.query("select status from public.orders where id = $1", [staleOrder.order_id]);
+const freshRow = await db.query("select status from public.orders where id = $1", [freshPending.order_id]);
+const stockAfterExpiry = Number((await db.query("select stock from public.products where id=$1", [PID_A])).rows[0].stock);
+check("expiry sweep cancels only stale pending orders and restores their stock", expiredCount >= 1 && staleRow.rows[0]?.status === "cancelled" && freshRow.rows[0]?.status === "pending" && stockAfterExpiry === stockBeforeStale - 1, JSON.stringify({ expiredCount, stockBeforeStale, stockAfterExpiry, stale: staleRow.rows[0], fresh: freshRow.rows[0] }));
+await expectFail("anon cannot trigger staff expiry sweep RPC", () =>
+  asRole("anon", null, (tx) => tx.query("select public.admin_expire_stale_orders()")),
+);
+
+// 5. Suppliers CRUD & product supplier_id grants
+const supInsert = await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("insert into public.suppliers (name, phone, lead_time_days) values ('Test Supplier DZ', '0551000000', 5) returning id"),
+);
+const supId = supInsert.rows[0]?.id;
+check("manager creates supplier", Boolean(supId));
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.products set supplier_id = $1 where id = $2 returning id", [supId, PID_B]),
+);
+const supCheck = await db.query("select supplier_id from public.products where id = $1", [PID_B]);
+check("manager assigns supplier_id to product via REST", supCheck.rows[0]?.supplier_id === supId);
+await expectFail("anon cannot read suppliers table", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.suppliers")),
+);
+await expectFail("anon cannot update supplier_id on products", () =>
+  asRole("anon", null, (tx) => tx.query("update public.products set supplier_id = null")),
+);
+const supSupport = await asRole("authenticated", SUPPORT_ID, (tx) => tx.query("select count(*)::int as n from public.suppliers"));
+check("support role cannot read suppliers via manager policy", Number(supSupport.rows[0]?.n) === 0);
+await asRole("authenticated", MANAGER_ID, (tx) => tx.query("delete from public.suppliers where id = $1", [supId]));
+
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();
 process.exit(failed ? 1 : 0);

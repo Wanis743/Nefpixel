@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Download, Package, Phone, Printer, Search, ShoppingCart, X } from "lucide-react";
+import { ChevronRight, Download, Package, Phone, Plus, Printer, Search, ShoppingCart, X } from "lucide-react";
 import {
   fetchCustomerCodStats,
   fetchAllOrderItems,
   fetchAllOrders,
   fetchOrderDetails,
+  setOrderItemSerials,
   updateOrderStatus,
   updateOrderTracking,
   updatePaymentStatus,
@@ -16,6 +17,7 @@ import { errorMessage } from "../../../lib/supabase";
 import type { Order, OrderStatus, PaymentStatus } from "../../../lib/types";
 import { useToast } from "../../../components/Toast";
 import { usePublicSettings } from "../../../lib/usePublicSettings";
+import { ManualOrderDrawer } from "../components/ManualOrderForm";
 import {
   Badge,
   ConfirmDialog,
@@ -76,6 +78,9 @@ export default function Orders() {
   const settingsQuery = usePublicSettings();
   const codStatsQuery = useQuery({ queryKey: ["admin", "cod-stats"], queryFn: fetchCustomerCodStats });
   const [note, setNote] = useState("");
+  const [newOrderOpen, setNewOrderOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [customerNote, setCustomerNote] = useState("");
   const [confirmStatus, setConfirmStatus] = useState<OrderStatus | null>(null);
 
@@ -286,6 +291,8 @@ ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order
       actions={
         <>
           <span className="adm-count-pill">{t("{n} orders", { n: formatNumber(ordersQuery.data?.length ?? 0, adminLang()) })}</span>
+          <button type="button" className="adm-btn primary" onClick={() => setNewOrderOpen(true)}>
+            <Plus /> {t("New order")}</button>
           <button type="button" className="adm-btn ghost" onClick={exportCsv} disabled={!filtered.length}>
             <Download /> {t("Export CSV")}</button>
         </>
@@ -374,6 +381,89 @@ ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order
         </div>
       </div>
 
+      {selectedIds.length > 0 && (
+        <div className="adm-card adm-toolbar-card" style={{ padding: "10px 14px" }}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "space-between" }}>
+            <b>{t("{n} selected", { n: selectedIds.length })}</b>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="adm-btn primary sm"
+                disabled={bulkBusy}
+                onClick={async () => {
+                  const pendingSelected = (ordersQuery.data ?? []).filter((o) => selectedIds.includes(o.id) && o.status === "pending");
+                  if (!pendingSelected.length) {
+                    toast.push(t("No pending orders in the selection."), "info");
+                    return;
+                  }
+                  setBulkBusy(true);
+                  const results = await Promise.allSettled(pendingSelected.map((o) => updateOrderStatus(o.id, "confirmed", "Bulk confirmed", "")));
+                  setBulkBusy(false);
+                  const okCount = results.filter((r) => r.status === "fulfilled").length;
+                  void queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
+                  void queryClient.invalidateQueries({ queryKey: ["admin", "order"] });
+                  void queryClient.invalidateQueries({ queryKey: ["admin", "products"] });
+                  toast.push(t("{n} order(s) confirmed.", { n: okCount }));
+                }}
+              >
+                {t("Confirm pending selected")}
+              </button>
+              <button
+                type="button"
+                className="adm-btn ghost sm"
+                disabled={bulkBusy}
+                onClick={async () => {
+                  const chosen = (ordersQuery.data ?? []).filter((o) => selectedIds.includes(o.id));
+                  if (!chosen.length) return;
+                  const win = window.open("", "_blank", "width=900,height=900");
+                  if (!win) { toast.push(t("Allow pop-ups to print the invoice."), "error"); return; }
+                  try { win.opener = null; } catch { /* ignore */ }
+                  setBulkBusy(true);
+                  try {
+                    const allItems = await fetchAllOrderItems();
+                    const storeName = settingsQuery.data?.storeName ?? "NEFPIXEL";
+                    const lang = adminLang();
+                    const rtl = adminDir(lang) === "rtl";
+                    const sections = chosen.map((order) => {
+                      const its = allItems.filter((it) => it.orderId === order.id);
+                      const rowsHtml = its.map((it) => `<tr><td>${escapeHtml(it.productName)}<br><small>${escapeHtml(it.productSku)}</small></td><td class="num">${it.quantity}</td><td class="num">${formatMoney(it.unitPrice, lang)}</td><td class="num">${formatMoney(it.lineTotal, lang)}</td></tr>`).join("");
+                      return `<section class="inv"><header><div><h1>${escapeHtml(storeName)}</h1></div><div style="text-align:end"><h1>${escapeHtml(t("INVOICE"))}</h1><div>${escapeHtml(order.orderNumber)}</div><div class="muted">${escapeHtml(formatDateTime(order.createdAt, lang))}</div></div></header><p><b>${escapeHtml(order.customerName)}</b> · ${escapeHtml(order.customerPhone)}<br>${escapeHtml(order.wilayaName)} — ${escapeHtml(order.cityName)} · ${escapeHtml(order.address || "")}</p><table><thead><tr><th>${escapeHtml(t("Product"))}</th><th class="num">${escapeHtml(t("Qty"))}</th><th class="num">${escapeHtml(t("Unit"))}</th><th class="num">${escapeHtml(t("Total"))}</th></tr></thead><tbody>${rowsHtml}</tbody></table><div class="totals"><div><span>${escapeHtml(t("Subtotal"))}</span><span>${formatMoney(order.subtotal, lang)}</span></div><div><span>${escapeHtml(t("Delivery"))}</span><span>${formatMoney(order.deliveryFee, lang)}</span></div><div class="grand"><span>${escapeHtml(t("Total"))}</span><span>${formatMoney(order.total, lang)}</span></div></div></section>`;
+                    }).join('<div class="brk"></div>');
+                    const css = "*{box-sizing:border-box}body{font:12px/1.5 Arial,sans-serif;margin:20px;color:#111}header{display:flex;justify-content:space-between;border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:10px}h1{font-size:18px;margin:0}.muted{color:#666}table{width:100%;border-collapse:collapse;margin:10px 0}td,th{text-align:start;padding:5px;border-bottom:1px solid #ddd}.num{text-align:end}.totals{margin-inline-start:auto;width:240px}.totals div{display:flex;justify-content:space-between;padding:3px 0}.totals .grand{border-top:2px solid #111;font-weight:700;font-size:14px}@media print{.brk{break-after:page}}";
+                    win.document.open();
+                    win.document.write(`<!doctype html><html lang="${lang}" dir="${rtl ? "rtl" : "ltr"}"><head><meta charset="utf-8"><title>${escapeHtml(t("Invoices"))}</title><style>${css}</style></head><body>${sections}</body></html>`);
+                    win.document.close();
+                    win.focus();
+                    win.print();
+                  } finally {
+                    setBulkBusy(false);
+                  }
+                }}
+              >
+                <Printer /> {t("Print invoices")}
+              </button>
+              <button type="button" className="adm-btn ghost sm" onClick={() => setSelectedIds([])}>
+                {t("Clear")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <ManualOrderDrawer
+        open={newOrderOpen}
+        onClose={() => setNewOrderOpen(false)}
+        onCreated={(orderNumber) => {
+          const match = (ordersQuery.data ?? []).find((o) => o.orderNumber === orderNumber);
+          setParam("order", match ? match.id : null);
+          void queryClient.invalidateQueries({ queryKey: ["admin", "orders"] }).then(() => {
+            void ordersQuery.refetch().then((res) => {
+              const found = (res.data ?? []).find((o) => o.orderNumber === orderNumber);
+              if (found) setParam("order", found.id);
+            });
+          });
+        }}
+      />
+
       <div className="adm-card adm-table-card">
         {visible.length === 0 ? (
           <EmptyState
@@ -390,6 +480,17 @@ ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order
             <table className="adm-table">
               <thead>
                 <tr>
+                  <th>
+                    <input
+                      type="checkbox"
+                      aria-label={t("Select all orders on page")}
+                      checked={visible.length > 0 && visible.every((o) => selectedIds.includes(o.id))}
+                      onChange={(e) => {
+                        const pageIds = visible.map((o) => o.id);
+                        setSelectedIds((prev) => e.target.checked ? Array.from(new Set([...prev, ...pageIds])) : prev.filter((id) => !pageIds.includes(id)));
+                      }}
+                    />
+                  </th>
                   <th>{t("Order")}</th>
                   <th>{t("Customer")}</th>
                   <th>{t("Destination")}</th>
@@ -403,6 +504,14 @@ ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order
               <tbody>
                 {visible.map((order) => (
                   <tr key={order.id} className="clickable" onClick={() => setParam("order", order.id)}>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={t("Select order")}
+                        checked={selectedIds.includes(order.id)}
+                        onChange={(e) => setSelectedIds((prev) => e.target.checked ? [...prev, order.id] : prev.filter((id) => id !== order.id))}
+                      />
+                    </td>
                     <td>
                       <b dir="ltr">{order.orderNumber}</b>
                       <small>{formatDateTime(order.createdAt, adminLang())}</small>
@@ -549,7 +658,7 @@ function OrderDetail({
   onOpenCustomer,
 }: {
   order: Order;
-  items: { id: number; productName: string; productBrand: string; productSku: string; imageUrl: string | null; unitPrice: number; quantity: number; lineTotal: number }[];
+  items: { id: number; productName: string; productBrand: string; productSku: string; imageUrl: string | null; unitPrice: number; quantity: number; lineTotal: number; serials?: string[] }[];
   events: { id: number; status: OrderStatus | null; note: string; customerNote?: string; createdAt: string }[];
   detailLoading: boolean;
   detailError: string | null;
@@ -696,6 +805,7 @@ function OrderDetail({
             ))}
           </div>
         )}
+        {!detailLoading && items.length > 0 && <ItemSerialsList items={items} />}
         <div className="adm-totals">
           <div>
             <span>{t("Subtotal")}</span>
@@ -818,6 +928,59 @@ function OrderDetail({
           ))}
         </ol>
       </section>
+    </div>
+  );
+}
+
+function ItemSerialsList({ items }: { items: { id: number; productName: string; serials?: string[] }[] }) {
+  return (
+    <div style={{ marginTop: 10, padding: "10px 0", borderTop: "1px solid #eee" }}>
+      <small className="adm-muted"><b>{t("Serial numbers (comma separated)")}</b> — {t("recorded on the order items for warranty tracking.")}</small>
+      {items.map((item) => (
+        <ItemSerialRow key={item.id} id={item.id} name={item.productName} initial={(item.serials || []).join(", ")} />
+      ))}
+    </div>
+  );
+}
+
+function ItemSerialRow({ id, name, initial }: { id: number; name: string; initial: string }) {
+  const [value, setValue] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
+  useEffect(() => setValue(initial), [initial]);
+
+  return (
+    <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+      <small style={{ flex: 1, minWidth: 120 }}>{name}</small>
+      <input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        dir="ltr"
+        placeholder="SN001, SN002"
+        style={{ flex: 2, minWidth: 140, fontSize: 12, padding: "5px 8px" }}
+      />
+      <button
+        type="button"
+        className="adm-btn ghost sm"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            const list = value.split(",").map((s) => s.trim()).filter(Boolean);
+            await setOrderItemSerials(id, list);
+            void queryClient.invalidateQueries({ queryKey: ["admin", "order"] });
+            toast.push(t("Serial numbers saved."));
+          } catch (e) {
+            toast.push(errorMessage(e), "error");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {t("Save")}
+      </button>
     </div>
   );
 }

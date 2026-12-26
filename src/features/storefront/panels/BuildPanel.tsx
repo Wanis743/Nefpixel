@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, ShoppingBag } from "lucide-react";
+import { AlertTriangle, Check, Share2, ShoppingBag } from "lucide-react";
+import { buildLinkForIds } from "../../../lib/buildShare";
 import { useStorefront } from "../StorefrontContext";
 import { ProductImage } from "../parts";
 import { buildCompatibility } from "../../../lib/productSpecs";
@@ -18,6 +19,7 @@ const SLOTS: { slug: string; label: [string, string, string] }[] = [
 export default function BuildPanel() {
   const { categories, products, brandName, money, addToCart, t } = useStorefront();
   const [selected, setSelected] = useState<Record<string, string>>({});
+  const [linkCopied, setLinkCopied] = useState(false);
 
   const slots = useMemo(
     () =>
@@ -136,6 +138,26 @@ export default function BuildPanel() {
           </span>
           <strong>{money(total)}</strong>
         </div>
+        <button
+          type="button"
+          className="chip"
+          disabled={!chosen.length}
+          onClick={async () => {
+            const url = buildLinkForIds(chosen.map((e) => e.product.id));
+            try {
+              await navigator.clipboard.writeText(url);
+              setLinkCopied(true);
+              window.setTimeout(() => setLinkCopied(false), 2500);
+            } catch {
+              window.prompt("Share build link", url);
+            }
+          }}
+        >
+          <Share2 />
+          {linkCopied
+            ? t("Lien copié !", "Link copied!", "تم نسخ الرابط!")
+            : t("Partager la configuration", "Share build link", "مشاركة التجميعة")}
+        </button>
         <button type="button" className="cta" disabled={!canAdd} onClick={() => addToCart(chosen.map((e) => e.product.id))}>
           <ShoppingBag />
           {t("Ajouter la configuration", "Add build to bag", "أضف التجميعة إلى السلة")}

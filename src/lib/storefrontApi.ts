@@ -24,6 +24,7 @@ import type {
   LegalPageLink,
   PaymentMethod,
   PlaceOrderResult,
+  RmaTicket,
   Product,
   PromoValidation,
   Review,
@@ -259,6 +260,8 @@ export async function trackOrder(orderNumber: string, phone: string): Promise<Tr
     deliveryDaysMin: Number(r.delivery_days_min ?? 2),
     deliveryDaysMax: Number(r.delivery_days_max ?? 5),
     items: (r.items ?? []).map((i: Record<string, any>) => ({
+      id: i.id !== undefined && i.id !== null ? Number(i.id) : undefined,
+      productId: i.product_id ? String(i.product_id) : undefined,
       product_name: i.product_name,
       product_brand: i.product_brand,
       image_url: i.image_url ?? null,
@@ -331,14 +334,59 @@ export async function submitReview(input: {
   rating: number;
   title: string;
   body: string;
-}): Promise<void> {
+  orderNumber?: string;
+  phone?: string;
+}): Promise<{ isVerified: boolean }> {
   const sb = requirePublicSupabase();
-  const { error } = await sb.rpc("submit_review", {
+  const { data, error } = await sb.rpc("submit_review", {
     p_product_id: input.productId,
     p_author_name: stripControl(input.authorName, 80),
     p_rating: Math.max(1, Math.min(5, Math.floor(Number(input.rating) || 5))),
     p_title: stripControl(input.title, 120),
     p_body: stripControl(input.body, 1500),
+    p_order_number: input.orderNumber ? stripControl(input.orderNumber, 32).toUpperCase() : null,
+    p_phone: input.phone ? normalizeAlgerianPhone(input.phone) : null,
   });
   if (error) throw new Error(error.message);
+  return { isVerified: Boolean((data as Record<string, unknown>)?.is_verified) };
+}
+
+export async function requestRma(input: {
+  orderNumber: string;
+  phone: string;
+  orderItemId: number;
+  reason: string;
+}): Promise<{ reference: string }> {
+  const cleanNumber = stripControl(input.orderNumber, 32).toUpperCase();
+  const cleanPhone = normalizeAlgerianPhone(input.phone);
+  if (!/^NP-[0-9]{4}-[A-Z0-9]{5,10}$/.test(cleanNumber) || !cleanPhone) {
+    throw new Error("Check the order number and phone number.");
+  }
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("request_rma", {
+    p_order_number: cleanNumber,
+    p_phone: cleanPhone,
+    p_order_item_id: input.orderItemId,
+    p_reason: stripControl(input.reason, 1000),
+  });
+  if (error) throw new Error(error.message);
+  return { reference: String((data as Record<string, unknown>)?.reference || "") };
+}
+
+export async function trackRma(orderNumber: string, phone: string): Promise<RmaTicket[]> {
+  const cleanNumber = stripControl(orderNumber, 32).toUpperCase();
+  const cleanPhone = normalizeAlgerianPhone(phone);
+  if (!/^NP-[0-9]{4}-[A-Z0-9]{5,10}$/.test(cleanNumber) || !cleanPhone) return [];
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("track_rma", { p_order_number: cleanNumber, p_phone: cleanPhone });
+  if (error) throw new Error(error.message);
+  return ((Array.isArray(data) ? data : []) as Record<string, any>[]).map((r) => ({
+    reference: String(r.reference || ""),
+    orderItemId: r.order_item_id != null ? Number(r.order_item_id) : null,
+    productName: String(r.product_name || ""),
+    reason: String(r.reason || ""),
+    status: String(r.status || "requested"),
+    customerNote: String(r.customer_note || ""),
+    createdAt: String(r.created_at || ""),
+  }));
 }

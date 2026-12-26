@@ -166,6 +166,7 @@ export interface StorefrontContextValue {
   cartCount: number;
   cartSubtotal: number;
   addToCart: (ids: string[], openCart?: boolean) => void;
+  loadCartItems: (items: { id: string; quantity: number }[], openCart?: boolean) => void;
   updateQuantity: (id: string, qty: number) => void;
   clearCart: () => void;
 
@@ -536,6 +537,40 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     [cart, productById, setCartRaw, t, toast],
   );
 
+  const loadCartItems = useCallback(
+    (items: { id: string; quantity: number }[], openCart = true) => {
+      const next: Record<string, number> = { ...cart };
+      let added = 0;
+      let skipped = 0;
+      for (const entry of items) {
+        const product = productById.get(entry.id);
+        if (!product || product.stock <= 0) {
+          skipped++;
+          continue;
+        }
+        const current = Number(next[entry.id]) || 0;
+        const target = Math.min(product.stock, current + Math.max(1, Math.floor(entry.quantity || 1)));
+        if (target > current) {
+          added++;
+          next[entry.id] = target;
+        } else {
+          skipped++;
+        }
+      }
+      if (added > 0) {
+        setCartRaw(next);
+        toast.push(t("Articles ajoutés au panier.", "Items loaded into your bag.", "تمت إضافة القطع إلى السلة."));
+        if (openCart) setPanel("cart");
+      } else {
+        toast.push(t("Aucun article disponible à ajouter.", "No available items could be added.", "لا توجد منتجات متوفرة للإضافة."), "error");
+      }
+      if (skipped > 0 && added > 0) {
+        toast.push(t(`${skipped} article(s) en rupture ignoré(s).`, `${skipped} out-of-stock item(s) skipped.`, `تم تجاهل ${skipped} منتج غير متوفر.`), "info");
+      }
+    },
+    [cart, productById, setCartRaw, t, toast],
+  );
+
   const updateQuantity = useCallback(
     (id: string, qty: number) => {
       const product = productById.get(id);
@@ -839,6 +874,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       cartCount,
       cartSubtotal,
       addToCart,
+      loadCartItems,
       updateQuantity,
       clearCart,
       wish,
@@ -909,6 +945,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     cartCount,
     cartSubtotal,
     addToCart,
+    loadCartItems,
     updateQuantity,
     clearCart,
     wish,

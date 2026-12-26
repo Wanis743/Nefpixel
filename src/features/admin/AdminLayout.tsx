@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate, Link } from "react-router-do
 import {
   Boxes,
   ExternalLink,
+  Factory,
   History,
   LayoutDashboard,
   LogOut,
@@ -29,6 +30,7 @@ import { usePublicSettings } from "../../lib/usePublicSettings";
 import { generateStrongPassword } from "../../lib/image";
 import { useToast } from "../../components/Toast";
 import { useAdminAuth } from "./AdminAuth";
+import { NewOrderAlerts } from "./components/NewOrderAlerts";
 import { AdminLanguageSelect } from "./LanguageSwitch";
 import { ROLE_LABEL } from "./status";
 import { Badge, Drawer } from "./ui";
@@ -55,6 +57,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
       { to: "/admin/orders", label: "Orders", icon: ShoppingCart, min: "staff" },
       { to: "/admin/catalog", label: "Catalog", icon: Package, min: "manager" },
       { to: "/admin/inventory", label: "Inventory", icon: Boxes, min: "manager" },
+      { to: "/admin/suppliers", label: "Suppliers", icon: Factory, min: "manager" },
       { to: "/admin/promotions", label: "Promotions", icon: Tag, min: "manager" },
       { to: "/admin/delivery", label: "Delivery", icon: Truck, min: "manager" },
       { to: "/admin/content", label: "Storefront", icon: PanelTop, min: "manager" },
@@ -201,6 +204,7 @@ export default function AdminLayout() {
           </div>
         </header>
         <main className="adm-content">
+          <NewOrderAlerts />
           <Outlet />
         </main>
       </div>
