@@ -24,6 +24,7 @@ import CheckoutPanel from "./CheckoutPanel";
 import BuildPanel from "./BuildPanel";
 import { safeMailto, safeSocialUrl, safeTelHref, safeWhatsAppUrl } from "../../../lib/security";
 import { compareRowsForProducts } from "../../../lib/productSpecs";
+import SaveCartBox from "../SaveCartBox";
 export { statusLabel, paymentLabel } from "../orderStatus";
 
 function AccountPanel() {
@@ -452,6 +453,7 @@ export default function Panels() {
                   "تحسب رسوم التوصيل في الخطوة التالية حسب ولايتك.",
                 )}
               </small>
+              <SaveCartBox />
               <button type="button" className="cta" onClick={() => open("checkout")}>
                 {t("Passer commande", "Proceed to checkout", "إتمام الطلب")}
                 <ArrowRight className="dir" />

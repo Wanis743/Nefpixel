@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { ArrowRight, PackageSearch } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
 import ProductPanel from "./panels/ProductPanel";
+import ProductQa from "./ProductQa";
 import { getLenis } from "../../lib/smoothScroll";
 import { trackMetaEvent } from "../../lib/metaPixel";
 import { localized } from "../../lib/format";
@@ -155,6 +156,7 @@ export default function ProductPage() {
     <main className="shell product-page">
       <article className="product-page-sheet">
         <ProductPanel product={product} standalone />
+        <ProductQa key={product.id} productId={product.id} />
       </article>
     </main>
   );

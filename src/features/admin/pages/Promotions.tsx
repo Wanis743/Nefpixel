@@ -247,6 +247,8 @@ function PromotionForm({
   const [discountValue, setDiscountValue] = useState(String(promotion?.discountValue ?? "10"));
   const [minOrderTotal, setMinOrderTotal] = useState(String(promotion?.minOrderTotal ?? "0"));
   const [maxUses, setMaxUses] = useState(promotion?.maxUses ? String(promotion.maxUses) : "");
+  const [maxUsesPerCustomer, setMaxUsesPerCustomer] = useState(promotion?.maxUsesPerCustomer ? String(promotion.maxUsesPerCustomer) : "");
+  const [firstOrderOnly, setFirstOrderOnly] = useState(promotion?.firstOrderOnly ?? false);
   const [startsAt, setStartsAt] = useState(toDateTimeLocal(promotion?.startsAt ?? now.toISOString()));
   const [endsAt, setEndsAt] = useState(toDateTimeLocal(promotion?.endsAt));
   const [scope, setScope] = useState<PromotionScope>(promotion?.scope ?? "all");
@@ -268,12 +270,14 @@ function PromotionForm({
     const value = Number(discountValue);
     const min = Number(minOrderTotal || 0);
     const max = maxUses.trim() === "" ? null : Number(maxUses);
+    const maxPerCust = maxUsesPerCustomer.trim() === "" ? null : Number(maxUsesPerCustomer);
     if (!/^[A-Z0-9_-]{3,24}$/.test(cleanCode)) return setError(t("Code must be 3–24 characters: A–Z, 0–9, _ or -."));
     if (name.trim().length < 2) return setError(t("Campaign name is required."));
     if (!Number.isFinite(value) || value <= 0) return setError(t("Discount value must be greater than zero."));
     if (discountType === "percent" && value > 100) return setError(t("A percentage discount cannot exceed 100%."));
     if (!Number.isFinite(min) || min < 0) return setError(t("Minimum order must be zero or more."));
     if (max !== null && (!Number.isInteger(max) || max <= 0)) return setError(t("Usage limit must be a positive whole number or empty."));
+    if (maxPerCust !== null && (!Number.isInteger(maxPerCust) || maxPerCust <= 0)) return setError(t("Per-customer limit must be a positive whole number or empty."));
     if (max !== null && promotion && max < promotion.usedCount) return setError(t("Usage limit cannot be lower than the {n} uses already recorded.", { n: promotion.usedCount }));
     const startDate = new Date(startsAt);
     const endDate = endsAt ? new Date(endsAt) : null;
@@ -289,6 +293,8 @@ function PromotionForm({
       discountValue: value,
       minOrderTotal: min,
       maxUses: max,
+      maxUsesPerCustomer: maxPerCust,
+      firstOrderOnly,
       startsAt: startDate.toISOString(),
       endsAt: endDate ? endDate.toISOString() : null,
       scope,
@@ -366,7 +372,13 @@ function PromotionForm({
         <label>
           {t("Usage limit")}<input type="number" min="1" step="1" value={maxUses} onChange={(e) => setMaxUses(e.target.value)} placeholder={t("Unlimited")} />
         </label>
+        <label>
+          {t("Max uses per customer (phone)")}<input type="number" min="1" step="1" value={maxUsesPerCustomer} onChange={(e) => setMaxUsesPerCustomer(e.target.value)} placeholder={t("Unlimited")} />
+        </label>
       </div>
+      <label className="adm-check-row">
+        <input type="checkbox" checked={firstOrderOnly} onChange={(e) => setFirstOrderOnly(e.target.checked)} /> {t("First order only (new customers by phone)")}
+      </label>
       <div className="adm-form-row">
         <label>
           {t("Starts at *")}<input type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} required />

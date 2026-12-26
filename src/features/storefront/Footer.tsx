@@ -169,6 +169,8 @@ export default function Footer() {
                 {localized(page.title, langKey)}
               </Link>
             ))}
+            <Link to="/guides">{t("Guides d’achat", "Guides", "الأدلة")}</Link>
+            <Link to="/contact">{t("Contact", "Contact", "اتصل بنا")}</Link>
             <Link to="/admin" className="row">
               {t("Espace équipe", "Staff access", "فضاء الفريق")} <ArrowRight className="dir" />
             </Link>

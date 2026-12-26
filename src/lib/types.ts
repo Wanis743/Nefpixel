@@ -66,6 +66,9 @@ export interface Product {
   specs: string[];
   attributes: Record<string, unknown>;
   supplierId: string | null;
+  preorderEnabled: boolean;
+  preorderEtaDays: number;
+  preorderDeposit: number;
   price: number;
   compareAtPrice: number | null;
   costPrice: number;
@@ -163,6 +166,12 @@ export interface StoreSettings {
   supportHours: string;
   defaultLang: Lang;
   pendingOrderExpiryHours: number;
+  pickupEnabled: boolean;
+  pickupInstructions: string;
+  taxEnabled: boolean;
+  taxRatePercent: number;
+  quoteValidityHours: number;
+  nisNumber: string;
   updatedAt: string;
 }
 
@@ -184,6 +193,7 @@ export interface LegalPageLink {
 
 export interface BuyingGuide {
   id: string;
+  slug: string;
   title: Localized;
   body: Localized;
   categoryId: string | null;
@@ -201,6 +211,8 @@ export interface Promotion {
   discountValue: number;
   minOrderTotal: number;
   maxUses: number | null;
+  maxUsesPerCustomer: number | null;
+  firstOrderOnly: boolean;
   usedCount: number;
   startsAt: string;
   endsAt: string | null;
@@ -259,13 +271,15 @@ export interface Order {
   cityId: number | null;
   cityName: string;
   address: string;
-  deliveryMethod: "home" | "relay";
+  deliveryMethod: "home" | "relay" | "pickup";
   deliveryFee: number;
   subtotal: number;
   discountTotal: number;
   total: number;
   promoCode: string | null;
   promotionId: string | null;
+  invoiceNumber: string | null;
+  remittanceId: string | null;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
@@ -325,6 +339,8 @@ export interface OrderItem {
   unitPrice: number;
   unitCost: number;
   serials: string[];
+  isPreorder: boolean;
+  preorderEtaDays: number | null;
   quantity: number;
   lineTotal: number;
   specs: string[];
@@ -431,12 +447,13 @@ export interface TrackedOrder {
   paymentMethod: PaymentMethod;
   wilayaName: string;
   cityName: string;
-  deliveryMethod: "home" | "relay";
+  deliveryMethod: "home" | "relay" | "pickup";
   subtotal: number;
   discountTotal: number;
   deliveryFee: number;
   total: number;
   promoCode: string | null;
+  invoiceNumber?: string;
   carrier: string;
   trackingNumber: string;
   createdAt: string;
@@ -454,6 +471,8 @@ export interface TrackedOrder {
     unit_price: number;
     quantity: number;
     line_total: number;
+    is_preorder?: boolean;
+    preorder_eta_days?: number | null;
   }[];
   events: { status: OrderStatus | null; note: string; created_at: string }[];
 }

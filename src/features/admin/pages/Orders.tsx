@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Download, Package, Phone, Plus, Printer, Search, ShoppingCart, X } from "lucide-react";
 import {
   fetchCustomerCodStats,
+  fetchAdminOrderDocument,
   fetchAllOrderItems,
   fetchAllOrders,
   fetchOrderDetails,
@@ -16,7 +17,6 @@ import { formatDateTime, formatMoney, formatNumber, timeAgo } from "../../../lib
 import { errorMessage } from "../../../lib/supabase";
 import type { Order, OrderStatus, PaymentStatus } from "../../../lib/types";
 import { useToast } from "../../../components/Toast";
-import { usePublicSettings } from "../../../lib/usePublicSettings";
 import { ManualOrderDrawer } from "../components/ManualOrderForm";
 import {
   Badge,
@@ -38,6 +38,7 @@ import {
 } from "../status";
 import { adminDir, adminLang, t } from "../i18n";
 
+import { openOrderDocumentPrint } from "../../../lib/orderDoc";
 const STATUSES: OrderStatus[] = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled", "returned"];
 const PAGE_SIZE = 10;
 
@@ -75,7 +76,6 @@ export default function Orders() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
-  const settingsQuery = usePublicSettings();
   const codStatsQuery = useQuery({ queryKey: ["admin", "cod-stats"], queryFn: fetchCustomerCodStats });
   const [note, setNote] = useState("");
   const [newOrderOpen, setNewOrderOpen] = useState(false);
@@ -225,63 +225,14 @@ export default function Orders() {
     downloadFile(`orders-${new Date().toISOString().slice(0, 10)}.csv`, `\uFEFF${csv}`, "text/csv;charset=utf-8");
   }
 
-  function printInvoice(order: Order, items: { productName: string; productBrand: string; productSku: string; unitPrice: number; quantity: number; lineTotal: number }[]) {
-    const storeName = settingsQuery.data?.storeName ?? "NEFPIXEL";
-    const settings = settingsQuery.data;
-    const win = window.open("", "_blank", "width=820,height=900");
-    if (!win) {
-      toast.push(t("Allow pop-ups to print the invoice."), "error");
-      return;
+  async function printFiscalDoc(orderId: string, docType: "invoice" | "quote" | "receipt") {
+    try {
+      const doc = await fetchAdminOrderDocument(orderId, docType);
+      const ok = openOrderDocumentPrint(doc, adminLang());
+      if (!ok) toast.push(t("Allow pop-ups to print."), "error");
+    } catch (err) {
+      toast.push(errorMessage(err), "error");
     }
-    // The generated invoice contains customer data; isolate it from the opener.
-    try { win.opener = null; } catch { /* browser may make opener read-only */ }
-    const rows = items
-      .map(
-        (item) => `<tr><td>${escapeHtml(item.productName)}<br><small>${escapeHtml(item.productBrand)} · ${escapeHtml(item.productSku)}</small></td><td class="num">${item.quantity}</td><td class="num">${formatMoney(item.unitPrice, adminLang())}</td><td class="num">${formatMoney(item.lineTotal, adminLang())}</td></tr>`,
-      )
-      .join("");
-    const contact = [settings?.contactPhone, settings?.contactEmail].filter(Boolean).map((value) => escapeHtml(value ?? "")).join(" · ");
-    const lang = adminLang();
-    const rtl = adminDir(lang) === "rtl";
-    const html = `<!doctype html><html lang="${lang}" dir="${rtl ? "rtl" : "ltr"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><title>${escapeHtml(t("Invoice {number}", { number: order.orderNumber }))}</title>
-<style>
-  * { box-sizing: border-box; }
-  body { font: 13px/1.55 Arial, sans-serif; color: #101014; margin: 32px; }
-  header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #101014; padding-bottom: 14px; margin-bottom: 18px; }
-  h1 { font-size: 22px; margin: 0; letter-spacing: -0.02em; }
-  .muted { color: #666; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 18px; }
-  .box { border: 1px solid #ddd; border-radius: 8px; padding: 12px; }
-  .box b { display: block; margin-bottom: 4px; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
-  th, td { text-align: start; padding: 8px 6px; border-bottom: 1px solid #e5e5e5; vertical-align: top; }
-  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #666; }
-  .num { text-align: end; white-space: nowrap; }
-  .totals { margin-inline-start: auto; width: 280px; }
-  .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
-  .totals .grand { border-top: 2px solid #101014; margin-top: 6px; padding-top: 8px; font-weight: 700; font-size: 15px; }
-  footer { margin-top: 26px; font-size: 11px; color: #666; border-top: 1px solid #ddd; padding-top: 10px; }
-  @media print { body { margin: 12mm; } }
-</style></head><body>
-<header><div><h1>${escapeHtml(storeName)}</h1><div class="muted">${contact}</div></div><div style="text-align:end"><h1>${escapeHtml(t("INVOICE"))}</h1><div class="muted">${escapeHtml(order.orderNumber)}</div><div class="muted">${escapeHtml(formatDateTime(order.createdAt, adminLang()))}</div></div></header>
-<div class="grid">
-  <div class="box"><b>${escapeHtml(t("Customer"))}</b>${escapeHtml(order.customerName)}<br>${escapeHtml(order.customerPhone)}<br>${escapeHtml(order.customerEmail || "")}</div>
-  <div class="box"><b>${escapeHtml(t("Delivery"))}</b>${escapeHtml(order.wilayaCode)} · ${escapeHtml(order.wilayaName)} — ${escapeHtml(order.cityName)}<br>${escapeHtml(order.address || "—")}<br><span class="muted">${escapeHtml(order.deliveryMethod === "relay" ? t("Relay office") : t("Home delivery"))} · ${escapeHtml(PAYMENT_METHOD_LABEL[order.paymentMethod])} (${escapeHtml(PAYMENT_STATUS_LABEL[order.paymentStatus])})</span></div>
-</div>
-<table><thead><tr><th>${escapeHtml(t("Product"))}</th><th class="num">${escapeHtml(t("Qty"))}</th><th class="num">${escapeHtml(t("Unit"))}</th><th class="num">${escapeHtml(t("Total"))}</th></tr></thead><tbody>${rows}</tbody></table>
-<div class="totals">
-  <div><span>${escapeHtml(t("Subtotal"))}</span><span>${formatMoney(order.subtotal, adminLang())}</span></div>
-  ${order.discountTotal > 0 ? `<div><span>${escapeHtml(t("Discount"))}${order.promoCode ? ` (${escapeHtml(order.promoCode)})` : ""}</span><span>−${formatMoney(order.discountTotal, adminLang())}</span></div>` : ""}
-  <div><span>${escapeHtml(t("Delivery"))}</span><span>${formatMoney(order.deliveryFee, adminLang())}</span></div>
-  <div class="grand"><span>${escapeHtml(t("Total"))}</span><span>${formatMoney(order.total, adminLang())}</span></div>
-</div>
-${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order.notes)}</p>` : ""}
-<footer>${escapeHtml(t("Status: {status}", { status: ORDER_STATUS_LABEL[order.status] }))}${order.carrier || order.trackingNumber ? ` · ${escapeHtml(order.carrier)} ${escapeHtml(order.trackingNumber)}` : ""} · ${escapeHtml(t("Generated {date}", { date: formatDateTime(new Date().toISOString(), adminLang()) }))}</footer>
-</body></html>`;
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    win.print();
   }
 
   const header = (
@@ -413,28 +364,30 @@ ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order
                 className="adm-btn ghost sm"
                 disabled={bulkBusy}
                 onClick={async () => {
-                  const chosen = (ordersQuery.data ?? []).filter((o) => selectedIds.includes(o.id));
+                  const chosen = (ordersQuery.data ?? []).filter((o) => selectedIds.includes(o.id) && o.status !== "cancelled");
                   if (!chosen.length) return;
-                  const win = window.open("", "_blank", "width=900,height=900");
-                  if (!win) { toast.push(t("Allow pop-ups to print the invoice."), "error"); return; }
-                  try { win.opener = null; } catch { /* ignore */ }
                   setBulkBusy(true);
                   try {
-                    const allItems = await fetchAllOrderItems();
-                    const storeName = settingsQuery.data?.storeName ?? "NEFPIXEL";
+                    const docs = await Promise.all(chosen.map((o) => fetchAdminOrderDocument(o.id, "invoice")));
+                    const { renderOrderDocumentHtml } = await import("../../../lib/orderDoc");
                     const lang = adminLang();
                     const rtl = adminDir(lang) === "rtl";
-                    const sections = chosen.map((order) => {
-                      const its = allItems.filter((it) => it.orderId === order.id);
-                      const rowsHtml = its.map((it) => `<tr><td>${escapeHtml(it.productName)}<br><small>${escapeHtml(it.productSku)}</small></td><td class="num">${it.quantity}</td><td class="num">${formatMoney(it.unitPrice, lang)}</td><td class="num">${formatMoney(it.lineTotal, lang)}</td></tr>`).join("");
-                      return `<section class="inv"><header><div><h1>${escapeHtml(storeName)}</h1></div><div style="text-align:end"><h1>${escapeHtml(t("INVOICE"))}</h1><div>${escapeHtml(order.orderNumber)}</div><div class="muted">${escapeHtml(formatDateTime(order.createdAt, lang))}</div></div></header><p><b>${escapeHtml(order.customerName)}</b> · ${escapeHtml(order.customerPhone)}<br>${escapeHtml(order.wilayaName)} — ${escapeHtml(order.cityName)} · ${escapeHtml(order.address || "")}</p><table><thead><tr><th>${escapeHtml(t("Product"))}</th><th class="num">${escapeHtml(t("Qty"))}</th><th class="num">${escapeHtml(t("Unit"))}</th><th class="num">${escapeHtml(t("Total"))}</th></tr></thead><tbody>${rowsHtml}</tbody></table><div class="totals"><div><span>${escapeHtml(t("Subtotal"))}</span><span>${formatMoney(order.subtotal, lang)}</span></div><div><span>${escapeHtml(t("Delivery"))}</span><span>${formatMoney(order.deliveryFee, lang)}</span></div><div class="grand"><span>${escapeHtml(t("Total"))}</span><span>${formatMoney(order.total, lang)}</span></div></div></section>`;
-                    }).join('<div class="brk"></div>');
-                    const css = "*{box-sizing:border-box}body{font:12px/1.5 Arial,sans-serif;margin:20px;color:#111}header{display:flex;justify-content:space-between;border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:10px}h1{font-size:18px;margin:0}.muted{color:#666}table{width:100%;border-collapse:collapse;margin:10px 0}td,th{text-align:start;padding:5px;border-bottom:1px solid #ddd}.num{text-align:end}.totals{margin-inline-start:auto;width:240px}.totals div{display:flex;justify-content:space-between;padding:3px 0}.totals .grand{border-top:2px solid #111;font-weight:700;font-size:14px}@media print{.brk{break-after:page}}";
+                    const bodies = docs.map((d) => {
+                      const html = renderOrderDocumentHtml(d, lang);
+                      const mBody = html.match(/<body>([\s\S]*?)<\/body>/i);
+                      return `<div style="break-after:page">${mBody ? mBody[1] : ""}</div>`;
+                    }).join("");
+                    const mStyle = renderOrderDocumentHtml(docs[0], lang).match(/<style>([\s\S]*?)<\/style>/i);
+                    const win = window.open("", "_blank", "width=900,height=900");
+                    if (!win) { toast.push(t("Allow pop-ups to print the invoice."), "error"); return; }
+                    try { win.opener = null; } catch { /* ignore */ }
                     win.document.open();
-                    win.document.write(`<!doctype html><html lang="${lang}" dir="${rtl ? "rtl" : "ltr"}"><head><meta charset="utf-8"><title>${escapeHtml(t("Invoices"))}</title><style>${css}</style></head><body>${sections}</body></html>`);
+                    win.document.write(`<!doctype html><html lang="${lang}" dir="${rtl ? "rtl" : "ltr"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>${escapeHtml(t("Invoices"))}</title><style>${mStyle ? mStyle[1] : ""}</style></head><body>${bodies}</body></html>`);
                     win.document.close();
                     win.focus();
-                    win.print();
+                    window.setTimeout(() => { try { win.print(); } catch { /* manual */ } }, 300);
+                  } catch (err) {
+                    toast.push(errorMessage(err), "error");
                   } finally {
                     setBulkBusy(false);
                   }
@@ -600,7 +553,7 @@ ${order.notes ? `<p><b>${escapeHtml(t("Customer note:"))}</b> ${escapeHtml(order
             onSaveTracking={(carrier, trackingNumber) =>
               trackingMutation.mutate({ orderId: selectedOrder.id, carrier, trackingNumber })
             }
-            onPrint={() => printInvoice(selectedOrder, detailQuery.data?.items ?? [])}
+            onPrintDoc={(docType) => void printFiscalDoc(selectedOrder.id, docType)}
             onOpenCustomer={() => {
               closeDrawer();
               navigate(`/admin/customers?customer=${selectedOrder.customerId}`);
@@ -654,7 +607,7 @@ function OrderDetail({
   canCancelPaid,
   trackingBusy,
   onSaveTracking,
-  onPrint,
+  onPrintDoc,
   onOpenCustomer,
 }: {
   order: Order;
@@ -672,7 +625,7 @@ function OrderDetail({
   canCancelPaid: boolean;
   trackingBusy: boolean;
   onSaveTracking: (carrier: string, trackingNumber: string) => void;
-  onPrint: () => void;
+  onPrintDoc: (docType: "invoice" | "quote" | "receipt") => void;
   onOpenCustomer: () => void;
 }) {
   const nextStatuses = ORDER_STATUS_FLOW[order.status];
@@ -690,8 +643,15 @@ function OrderDetail({
         <Badge tone={ORDER_STATUS_TONE[order.status]}>{ORDER_STATUS_LABEL[order.status]}</Badge>
         <Badge tone={PAYMENT_STATUS_TONE[order.paymentStatus]}>{PAYMENT_STATUS_LABEL[order.paymentStatus]}</Badge>
         <span className="adm-detail-total">{formatMoney(order.total, adminLang())}</span>
-        <button type="button" className="adm-btn ghost sm adm-detail-print" onClick={onPrint} disabled={detailLoading}>
-          <Printer /> {t("Print invoice")}</button>
+        <button type="button" className="adm-btn ghost sm adm-detail-print" onClick={() => onPrintDoc("invoice")} disabled={detailLoading || order.status === "cancelled"}>
+          <Printer /> {t("Invoice")}</button>
+        <button type="button" className="adm-btn ghost sm" onClick={() => onPrintDoc("quote")} disabled={detailLoading || order.status === "cancelled"}>
+          <Printer /> {t("Quote (Devis)")}</button>
+        {order.paymentStatus === "paid" && (
+          <button type="button" className="adm-btn ghost sm" onClick={() => onPrintDoc("receipt")} disabled={detailLoading}>
+            <Printer /> {t("Receipt")}
+          </button>
+        )}
       </div>
 
       <section className="adm-panel">
@@ -737,7 +697,7 @@ function OrderDetail({
           </div>
           <div>
             <small>{t("Method")}</small>
-            <span>{order.deliveryMethod === "relay" ? t("Relay office") : t("Home delivery")}</span>
+            <span>{order.deliveryMethod === "relay" ? t("Relay office") : order.deliveryMethod === "pickup" ? t("Store pickup") : t("Home delivery")}</span>
           </div>
           <div>
             <small>{t("Delivery fee")}</small>

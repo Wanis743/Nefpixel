@@ -18,6 +18,7 @@ import { MiniProduct, Price, ProductCard } from "./parts";
 import { safeImageUrl } from "../../lib/security";
 import { localized } from "../../lib/format";
 
+import { Link } from "react-router-dom";
 const SPEC_ICONS = [Cpu, Gpu, MemoryStick];
 const PAGE_SIZE = 24;
 const RATINGS = [4, 3];
@@ -556,6 +557,7 @@ export default function Home() {
             <details key={guide.id}>
               <summary>{localized(guide.title, langKey)}</summary>
               <p>{localized(guide.body, langKey)}</p>
+              <Link to={`/guides/${encodeURIComponent(guide.slug)}`} className="link">{t("Ouvrir la page du guide", "Open guide page", "فتح صفحة الدليل")}</Link>
               {guide.categoryId && categories.some((c) => c.id === guide.categoryId) && (
                 <button type="button" className="link" onClick={() => browse({ cats: [guide.categoryId as string] })}>
                   {t("Explorer", "Explore", "استكشف")} <ArrowRight className="dir" />

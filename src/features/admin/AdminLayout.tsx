@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { NavLink, Outlet, useLocation, useNavigate, Link } from "react-router-dom";
 import {
+  Wallet,
   Boxes,
   ExternalLink,
   Factory,
@@ -58,6 +59,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
       { to: "/admin/catalog", label: "Catalog", icon: Package, min: "manager" },
       { to: "/admin/inventory", label: "Inventory", icon: Boxes, min: "manager" },
       { to: "/admin/suppliers", label: "Suppliers", icon: Factory, min: "manager" },
+      { to: "/admin/finance", label: "Finance & COD", icon: Wallet, min: "manager" },
       { to: "/admin/promotions", label: "Promotions", icon: Tag, min: "manager" },
       { to: "/admin/delivery", label: "Delivery", icon: Truck, min: "manager" },
       { to: "/admin/content", label: "Storefront", icon: PanelTop, min: "manager" },

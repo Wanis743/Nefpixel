@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, Bell, Check, ChevronRight, Share2, ShoppingBag, Star, Truck } from "lucide-react";
+import PriceAlertBox from "../PriceAlertBox";
 import { useStorefront } from "../StorefrontContext";
 import { CompareButton, FavButton, MiniProduct, Price, ProductImage, StockLabel } from "../parts";
 import { useToast } from "../../../components/Toast";
@@ -191,13 +192,29 @@ export default function ProductPanel({
         ))}
       </div>
       <Price product={product} />
-      <button type="button" className="cta" disabled={product.stock <= 0} onClick={() => addToCart([product.id])}>
+      {product.stock <= 0 && product.preorderEnabled && (
+        <div className="soft preorder-note" style={{ padding: 12, borderRadius: 12 }}>
+          <b>{t("Disponible sur commande (précommande)", "Available to pre-order", "متاح بالطلب المسبق")}</b>
+          <p className="soft-text" style={{ margin: "4px 0 0" }}>
+            {t(
+              `Délai estimé : ${product.preorderEtaDays} jours après confirmation.`,
+              `Estimated lead time: ${product.preorderEtaDays} days after confirmation.`,
+              `المدة التقديرية: ${product.preorderEtaDays} يوماً بعد التأكيد.`,
+            )}
+            {product.preorderDeposit > 0 ? ` ${t(`Acompte indicatif : ${product.preorderDeposit} DZD (détails à la confirmation).`, `Suggested deposit: ${product.preorderDeposit} DZD (confirmed by phone).`, `دفعة مقدمة إرشادية: ${product.preorderDeposit} دج.`)}` : ""}
+          </p>
+        </div>
+      )}
+      <button type="button" className="cta" disabled={product.stock <= 0 && !product.preorderEnabled} onClick={() => addToCart([product.id])}>
         <ShoppingBag />
         {product.stock > 0
           ? t("Ajouter au panier", "Add to bag", "أضف إلى السلة")
-          : t("Indisponible", "Unavailable", "غير متوفر")}
+          : product.preorderEnabled
+            ? t("Précommander (sur commande)", "Pre-order", "طلب مسبق")
+            : t("Indisponible", "Unavailable", "غير متوفر")}
       </button>
-      {product.stock <= 0 && <RestockAlertBox key={product.id} productId={product.id} />}
+      {product.stock <= 0 && !product.preorderEnabled && <RestockAlertBox key={product.id} productId={product.id} />}
+      <PriceAlertBox key={`pa-${product.id}`} productId={product.id} currentPrice={product.price} />
       <div className="soft product-assurances">
         <span>
           {t(`Garantie ${product.warrantyMonths} mois`, `${product.warrantyMonths}-month warranty`, `ضمان ${product.warrantyMonths} شهرا`)}

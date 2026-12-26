@@ -2,6 +2,10 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, History, MessageSquare, ShieldAlert } from "lucide-react";
 import {
+  fetchPriceAlerts,
+  markPriceAlertsNotified,
+  fetchSavedCarts,
+  archiveSavedCart,
   fetchAdminRmaRequests,
   adminUpdateRmaStatus,
   fetchAllOrders,
@@ -129,6 +133,8 @@ export default function Activity() {
       </section>
 
       <RmaAdminSection />
+      <PriceAlertsAdminSection />
+      <SavedCartsAdminSection />
 
       <section className="adm-card adm-table-card">
         <div className="adm-card-head" style={{ padding: "14px 18px" }}>
@@ -285,6 +291,137 @@ function RmaAdminSection() {
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function waDigits(phone: string): string {
+  const d = phone.replace(/\D/g, "");
+  if (d.startsWith("213")) return d;
+  if (d.startsWith("0")) return "213" + d.slice(1);
+  return d;
+}
+
+function PriceAlertsAdminSection() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const storeName = usePublicSettings().data?.storeName ?? "NEFPIXEL";
+  const [status, setStatus] = useState("active");
+  const q = useQuery({ queryKey: ["admin", "price-alerts", status], queryFn: () => fetchPriceAlerts(status) });
+  const mut = useMutation({
+    mutationFn: markPriceAlertsNotified,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "price-alerts"] });
+      toast.push(t("Marked as notified."));
+    },
+    onError: (e) => toast.push(errorMessage(e), "error"),
+  });
+
+  const rows = q.data ?? [];
+  const readyCount = rows.filter((r) => r.is_target_reached).length;
+
+  return (
+    <section className="adm-card adm-table-card">
+      <div className="adm-card-head" style={{ padding: "14px 18px" }}>
+        <h2><BellRing size={16} /> {t("Price-drop alerts")} ({rows.length})</h2>
+        <div className="row wrap" style={{ gap: 6 }}>
+          {readyCount > 0 && <Badge tone="green">{t("{n} targets reached", { n: readyCount })}</Badge>}
+          {(["active", "notified", "all"] as const).map((s) => (
+            <button key={s} type="button" className={"adm-filter-pill " + (status === s ? "active" : "")} onClick={() => setStatus(s)}>{t(s === "active" ? "Active" : s === "notified" ? "Notified" : "All")}</button>
+          ))}
+        </div>
+      </div>
+      {rows.length === 0 ? (
+        <p className="adm-muted" style={{ padding: 16 }}>{t("No price alerts in this filter.")}</p>
+      ) : (
+        <div className="adm-table-wrap">
+          <table className="adm-table">
+            <thead><tr><th>{t("Product")}</th><th>{t("Phone")}</th><th>{t("Current / Target")}</th><th>{t("Status")}</th><th>{t("Action")}</th></tr></thead>
+            <tbody>
+              {rows.map((r) => {
+                const msg = t("Good news! {product} is now {price} DZD at {store}.", { product: r.product_name, price: Math.round(r.current_price), store: storeName });
+                const wa = `https://wa.me/${waDigits(r.phone)}?text=${encodeURIComponent(msg)}`;
+                return (
+                  <tr key={r.id}>
+                    <td><a href={`/product/${encodeURIComponent(r.product_slug)}`} target="_blank" rel="noreferrer">{r.product_name}</a></td>
+                    <td dir="ltr">{r.phone}</td>
+                    <td>
+                      <b>{formatMoney(r.current_price, adminLang())}</b> / {r.target_price !== null ? formatMoney(r.target_price, adminLang()) : t("any drop")}
+                    </td>
+                    <td>{r.is_target_reached ? <Badge tone="green">{t("Target reached")}</Badge> : <Badge tone={r.status === "notified" ? "neutral" : "amber"}>{t(r.status)}</Badge>}</td>
+                    <td>
+                      <div className="row wrap" style={{ gap: 4 }}>
+                        <a className="adm-btn ghost sm" href={wa} target="_blank" rel="noreferrer">{t("WhatsApp")}</a>
+                        {r.status === "active" && (
+                          <button type="button" className="adm-btn ghost sm" disabled={mut.isPending} onClick={() => mut.mutate([r.id])}>{t("Mark notified")}</button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function SavedCartsAdminSection() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["admin", "saved-carts"], queryFn: fetchSavedCarts });
+  const mut = useMutation({
+    mutationFn: archiveSavedCart,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "saved-carts"] });
+      toast.push(t("Cart archived."));
+    },
+    onError: (e) => toast.push(errorMessage(e), "error"),
+  });
+  const rows = q.data ?? [];
+  const openCount = rows.filter((r) => r.status === "open").length;
+
+  return (
+    <section className="adm-card adm-table-card">
+      <div className="adm-card-head" style={{ padding: "14px 18px" }}>
+        <h2><MessageSquare size={16} /> {t("Saved carts (unconverted)")} ({openCount})</h2>
+      </div>
+      {rows.length === 0 ? (
+        <p className="adm-muted" style={{ padding: 16 }}>{t("No saved carts yet.")}</p>
+      ) : (
+        <div className="adm-table-wrap">
+          <table className="adm-table">
+            <thead><tr><th>{t("Customer")}</th><th>{t("Items")}</th><th>{t("Subtotal")}</th><th>{t("Status")}</th><th>{t("Action")}</th></tr></thead>
+            <tbody>
+              {rows.map((r) => {
+                const msg = `Bonjour${r.customer_name ? " " + r.customer_name : ""}, votre panier est toujours réservé ici : ${window.location.origin}${r.cart_path}`;
+                const wa = `https://wa.me/${waDigits(r.phone)}?text=${encodeURIComponent(msg)}`;
+                return (
+                  <tr key={r.id}>
+                    <td><b>{r.customer_name || "—"}</b><br /><small dir="ltr">{r.phone}</small></td>
+                    <td>{r.item_count} × {(r.product_names || []).slice(0, 2).join(", ")}</td>
+                    <td>{formatMoney(r.subtotal, adminLang())}</td>
+                    <td><Badge tone={r.status === "open" ? "amber" : "green"}>{t(r.status === "open" ? "open" : "converted")}</Badge></td>
+                    <td>
+                      <div className="row wrap" style={{ gap: 4 }}>
+                        {r.status === "open" && (
+                          <>
+                            <a className="adm-btn ghost sm" href={wa} target="_blank" rel="noreferrer">WhatsApp</a>
+                            <a className="adm-btn ghost sm" href={r.cart_path} target="_blank" rel="noreferrer">{t("View")}</a>
+                            <button type="button" className="adm-btn ghost sm" disabled={mut.isPending} onClick={() => mut.mutate(r.id)}>{t("Archive")}</button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -318,6 +318,7 @@ function TrackResult({
   const [rmaItemId, setRmaItemId] = useState<number | "">("");
   const [rmaReason, setRmaReason] = useState("");
   const [rmaBusy, setRmaBusy] = useState(false);
+  const [docBusy, setDocBusy] = useState<string>("");
   const rmaQuery = useQuery({
     queryKey: ["track-rma", tracked.orderNumber, customerPhone],
     queryFn: () => trackRma(tracked.orderNumber, customerPhone),
@@ -325,6 +326,23 @@ function TrackResult({
     retry: false,
   });
   const itemOptions = tracked.items.filter((i) => typeof i.id === "number");
+  const hasPreorder = tracked.items.some((i) => Boolean(i.is_preorder));
+
+  async function handleDoc(docType: "quote" | "invoice" | "receipt") {
+    if (docBusy) return;
+    setDocBusy(docType);
+    try {
+      const { fetchGuestInvoice } = await import("../../lib/storefrontApi");
+      const { openOrderDocumentPrint } = await import("../../lib/orderDoc");
+      const doc = await fetchGuestInvoice(tracked.orderNumber, customerPhone, docType);
+      const opened = openOrderDocumentPrint(doc, langKey);
+      if (!opened) toast.push(t("Autorisez l’ouverture de fenêtres pour imprimer.", "Allow pop-ups to print.", "اسمح بفتح النوافذ للطباعة."), "error");
+    } catch (err) {
+      toast.push(errorMessage(err), "error");
+    } finally {
+      setDocBusy("");
+    }
+  }
   const pendingExpiryIso = new Date(new Date(tracked.createdAt).getTime() + (settings.pendingOrderExpiryHours || 48) * 3600_000).toISOString();
   const currentStep = ORDER_STEPS.indexOf(tracked.status);
   const stepDate = (status: OrderStatus) => tracked.events.find((e) => e.status === status)?.created_at ?? null;
@@ -342,6 +360,32 @@ function TrackResult({
 
   return (
     <section className="track-result-page" aria-live="polite">
+      {!terminal && (
+        <section className="soft track-docs" style={{ padding: 16, borderRadius: 12, marginBottom: 14 }}>
+          <b style={{ fontSize: 14 }}>{t("Documents de commande", "Order documents", "وثائق الطلب")}</b>
+          {hasPreorder && (
+            <p className="soft-text" style={{ margin: "6px 0 0", fontSize: 13 }}>
+              {t("Cette commande contient un article sur commande (précommande) — le délai de préparation est confirmé par téléphone.", "This order includes a pre-order item — lead time is confirmed by phone.", "يحتوي هذا الطلب على منتج حسب الطلب — يتم تأكيد المدة هاتفياً.")}
+            </p>
+          )}
+          <div className="row wrap" style={{ gap: 8, marginTop: 10 }}>
+            <button type="button" className="chip" disabled={Boolean(docBusy)} onClick={() => handleDoc("quote")}>
+              {docBusy === "quote" ? "…" : t("Devis (PDF / impression)", "Quote (print / PDF)", "عرض السعر")}
+            </button>
+            {tracked.status !== "pending" && (
+              <button type="button" className="chip" disabled={Boolean(docBusy)} onClick={() => handleDoc("invoice")}>
+                {docBusy === "invoice" ? "…" : t("Facture", "Invoice", "فاتورة")}
+              </button>
+            )}
+            {tracked.paymentStatus === "paid" && (
+              <button type="button" className="chip" disabled={Boolean(docBusy)} onClick={() => handleDoc("receipt")}>
+                {docBusy === "receipt" ? "…" : t("Reçu de paiement", "Payment receipt", "وصل الدفع")}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       <div className="track-card">
         <div className="spread wrap track-card-head">
           <div>

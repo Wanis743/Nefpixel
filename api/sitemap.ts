@@ -35,6 +35,8 @@ export async function GET(_request: Request): Promise<Response> {
 
   const entries: SitemapEntry[] = [
     { path: "/", changefreq: "daily", priority: "1.0" },
+    { path: "/guides", changefreq: "weekly", priority: "0.6" },
+    { path: "/contact", changefreq: "monthly", priority: "0.5" },
     { path: "/track", changefreq: "monthly", priority: "0.3" },
   ];
 
@@ -58,10 +60,14 @@ export async function GET(_request: Request): Promise<Response> {
         return products;
       };
 
-      const [products, legalRes] = await Promise.all([
+      const [products, legalRes, guidesRes] = await Promise.all([
         fetchProductPages(),
         fetch(
           `${url}/rest/v1/legal_pages?select=slug,updated_at&is_active=eq.true&order=sort_order.asc&limit=100`,
+          { headers, signal: AbortSignal.timeout(8000) },
+        ).catch(() => null),
+        fetch(
+          `${url}/rest/v1/buying_guides?select=slug,updated_at&is_active=eq.true&order=sort_order.asc&limit=200`,
           { headers, signal: AbortSignal.timeout(8000) },
         ).catch(() => null),
       ]);
@@ -74,6 +80,19 @@ export async function GET(_request: Request): Promise<Response> {
           changefreq: "daily",
           priority: "0.8",
         });
+      }
+
+      if (guidesRes && guidesRes.ok) {
+        const guides = (await guidesRes.json()) as { slug: string; updated_at: string }[];
+        for (const g of guides) {
+          if (!SLUG_RE.test(g.slug)) continue;
+          entries.push({
+            path: `/guides/${encodeURIComponent(g.slug)}`,
+            lastmod: lastModDate(g.updated_at),
+            changefreq: "weekly",
+            priority: "0.6",
+          });
+        }
       }
 
       if (legalRes && legalRes.ok) {

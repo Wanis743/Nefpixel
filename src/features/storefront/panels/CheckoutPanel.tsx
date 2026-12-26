@@ -173,7 +173,7 @@ export default function CheckoutPanel() {
 
   const normalizedPhone = normalizeAlgerianPhone(phone) ?? "";
   const emailClean = email.trim().toLowerCase();
-  const needsAddress = !address.relay;
+  const needsAddress = !address.relay && !address.pickup;
   const selectedMethodLabel = methodLabels[paymentMethod];
 
   function validate(): string {
@@ -193,7 +193,7 @@ export default function CheckoutPanel() {
     if (!currentWilaya) {
       return t("Veuillez choisir une wilaya.", "Please choose a wilaya.", "يرجى اختيار ولاية.");
     }
-    if (!address.cityId) {
+    if (!address.cityId && !address.pickup) {
       return t("Veuillez choisir votre commune.", "Please choose your municipality.", "يرجى اختيار البلدية.");
     }
     if (needsAddress && stripControl(street, 300).length < 5) {
@@ -207,7 +207,7 @@ export default function CheckoutPanel() {
       );
     }
     for (const entry of bag) {
-      if (entry.quantity > entry.product.stock) {
+      if (entry.quantity > entry.product.stock && !entry.product.preorderEnabled) {
         return t(
           `Stock insuffisant pour ${entry.product.name}.`,
           `Not enough stock for ${entry.product.name}.`,
@@ -235,12 +235,14 @@ export default function CheckoutPanel() {
         phone: normalizedPhone,
         email: emailClean || undefined,
         wilaya_code: address.wilayaCode,
-        city_id: address.cityId as number,
+        ...(address.cityId ? { city_id: address.cityId } : {}),
         address: needsAddress
           ? stripControl(street, 300)
-          : `Relay pickup${currentCityName ? ` — ${stripControl(currentCityName, 80)}` : ""}`,
+          : address.pickup
+            ? "Retrait en magasin"
+            : `Relay pickup${currentCityName ? ` — ${stripControl(currentCityName, 80)}` : ""}`,
       },
-      delivery: { method: address.relay ? "relay" : "home" },
+      delivery: { method: address.pickup ? "pickup" : address.relay ? "relay" : "home" },
       items: bag.map((entry) => ({ product_id: entry.product.id, quantity: entry.quantity })),
       promo_code: promo?.valid ? promo.code ?? promoCode : null,
       payment_method: paymentMethod,
@@ -353,11 +355,17 @@ export default function CheckoutPanel() {
           </label>
         ) : (
           <p className="soft pickup-note">
-            {t(
-              "Vous retirez votre commande au point relais de la commune sélectionnée. Nous vous communiquerons l’adresse exacte à la confirmation.",
-              "You will collect your order from the relay office in the selected municipality. We will share the exact address on confirmation.",
-              "ستستلم طلبك من نقطة الاستلام في البلدية المختارة. سنشاركك العنوان الدقيق عند التأكيد.",
-            )}
+            {address.pickup
+              ? t(
+                  "Vous retirez votre commande directement à notre magasin sans frais de livraison. Nous vous appelons dès qu’elle est prête.",
+                  "Collect your order directly from our store with zero delivery fee. We call you as soon as it is ready.",
+                  "تستلم طلبك مباشرة من محلنا بدون رسوم توصيل. نتصل بك فور تجهيزه.",
+                )
+              : t(
+                  "Vous retirez votre commande au point relais de la commune sélectionnée. Nous vous communiquerons l’adresse exacte à la confirmation.",
+                  "You will collect your order from the relay office in the selected municipality. We will share the exact address on confirmation.",
+                  "ستستلم طلبك من نقطة الاستلام في البلدية المختارة. سنشاركك العنوان الدقيق عند التأكيد.",
+                )}
           </p>
         )}
       </section>

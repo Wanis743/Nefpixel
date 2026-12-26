@@ -16,9 +16,11 @@ import { Badge, ConfirmDialog, EmptyState, ErrorBlock, KpiCard, LoadingBlock, Pa
 import { REVIEW_STATUS_LABEL, REVIEW_STATUS_TONE } from "../status";
 import { adminLang, t } from "../i18n";
 
+import QuestionsPanel from "../components/QuestionsPanel";
 export default function Reviews() {
   const queryClient = useQueryClient();
   const toast = useToast();
+  const [topTab, setTopTab] = useState<"reviews" | "qa">("reviews");
   const { profile } = useAdminAuth();
   const [status, setStatus] = useState<ReviewStatus | "all">("pending");
   const [search, setSearch] = useState("");
@@ -110,9 +112,27 @@ export default function Reviews() {
     );
   }
 
+  const topBar = (
+    <div className="row wrap" style={{ gap: 8, margin: "8px 0 16px" }}>
+      <button type="button" className={"adm-filter-pill " + (topTab === "reviews" ? "active" : "")} onClick={() => setTopTab("reviews")}>{t("Customer reviews")}</button>
+      <button type="button" className={"adm-filter-pill " + (topTab === "qa" ? "active" : "")} onClick={() => setTopTab("qa")}>{t("Questions & answers")}</button>
+    </div>
+  );
+
+  if (topTab === "qa") {
+    return (
+      <>
+        {header}
+        {topBar}
+        <QuestionsPanel />
+      </>
+    );
+  }
+
   return (
     <>
       {header}
+      {topBar}
       <section className="adm-kpi-grid">
         <KpiCard label={t("Pending moderation")} value={formatNumber(counts.pending, adminLang())} hint={t("Waiting for a decision")} />
         <KpiCard label={t("Approved reviews")} value={formatNumber(counts.approved, adminLang())} hint={t("Visible on storefront")} />

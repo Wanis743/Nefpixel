@@ -38,6 +38,11 @@ export interface AddressState {
   wilayaCode: string;
   cityId: number | null;
   relay: boolean;
+  pickup?: boolean;
+}
+
+function cartCap(p: Product): number {
+  return p.stock > 0 ? p.stock : p.preorderEnabled ? 50 : 0;
 }
 
 export interface BrowseState {
@@ -294,10 +299,10 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     document.documentElement.dir = ar ? "rtl" : "ltr";
   }, [locale, ar]);
 
-  // Store identity drives the document title and favicon (product pages set their own title).
+  // Store identity drives the homepage title and favicon (inner pages set their own descriptive titles).
   useEffect(() => {
     if (!data) return;
-    if (!pathname.startsWith("/product/")) {
+    if (pathname === "/") {
       const tagline = localized(data.settings.tagline, langKey);
       document.title = tagline ? `${data.settings.storeName} — ${tagline}` : data.settings.storeName;
     }
@@ -324,6 +329,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     wilayaCode: "16",
     cityId: null,
     relay: false,
+    pickup: false,
   });
 
   const productIdsKey = useMemo(() => products.map((p) => p.id).sort().join(","), [products]);
@@ -337,11 +343,12 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       let changed = false;
       for (const [id, qty] of Object.entries(prev || {})) {
         const product = productById.get(id);
-        if (!product || product.stock <= 0) {
+        const cap = product ? cartCap(product) : 0;
+        if (!product || cap <= 0) {
           changed = true;
           continue;
         }
-        const clamped = Math.max(1, Math.min(Number(qty) || 1, product.stock));
+        const clamped = Math.max(1, Math.min(Number(qty) || 1, cap));
         if (clamped !== qty) changed = true;
         next[id] = clamped;
       }
@@ -398,7 +405,8 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     return {
       wilayaCode: code,
       cityId: cityValid ? addressRaw.cityId : null,
-      relay: Boolean(addressRaw?.relay) && Boolean(wilaya?.relayAvailable),
+      relay: Boolean(addressRaw?.relay) && !Boolean(addressRaw?.pickup) && Boolean(wilaya?.relayAvailable),
+      pickup: Boolean(addressRaw?.pickup),
     };
   }, [addressRaw, wilayas, cities]);
 
@@ -409,6 +417,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
           wilayaCode: prev?.wilayaCode || wilayas[0]?.code || "",
           cityId: typeof prev?.cityId === "number" ? prev.cityId : null,
           relay: Boolean(prev?.relay),
+          pickup: Boolean(prev?.pickup),
         };
         return { ...base, ...patch };
       });
@@ -429,11 +438,12 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   }, [settings?.freeShippingThreshold, cartSubtotal]);
 
   const deliveryFee = useMemo(() => {
+    if (address.pickup) return 0;
     if (!currentWilaya) return 0;
     if (settings && settings.freeShippingThreshold > 0 && cartSubtotal >= settings.freeShippingThreshold) return 0;
     if (address.relay && currentWilaya.relayAvailable && currentWilaya.relayFee !== null) return currentWilaya.relayFee;
     return currentWilaya.homeFee;
-  }, [currentWilaya, address.relay, settings, cartSubtotal]);
+  }, [currentWilaya, address.relay, address.pickup, settings, cartSubtotal]);
 
   // Promo state.
   const [promoCode, setPromoCode] = useState("");
@@ -508,16 +518,17 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       let skipped = 0;
       for (const id of ids) {
         const product = productById.get(id);
-        if (!product || product.stock <= 0) {
+        const cap = product ? cartCap(product) : 0;
+        if (!product || cap <= 0) {
           skipped++;
           continue;
         }
         const current = Number(next[id]) || 0;
-        if (current >= product.stock) {
+        if (current >= cap) {
           skipped++;
           continue;
         }
-        next[id] = Math.min(product.stock, current + 1);
+        next[id] = Math.min(cap, current + 1);
         added++;
       }
       if (added > 0) {
@@ -544,12 +555,13 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       let skipped = 0;
       for (const entry of items) {
         const product = productById.get(entry.id);
-        if (!product || product.stock <= 0) {
+        const cap = product ? cartCap(product) : 0;
+        if (!product || cap <= 0) {
           skipped++;
           continue;
         }
         const current = Number(next[entry.id]) || 0;
-        const target = Math.min(product.stock, current + Math.max(1, Math.floor(entry.quantity || 1)));
+        const target = Math.min(cap, current + Math.max(1, Math.floor(entry.quantity || 1)));
         if (target > current) {
           added++;
           next[entry.id] = target;
@@ -576,7 +588,8 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       const product = productById.get(id);
       setCartRaw((prev) => {
         const next = { ...(prev || {}) };
-        const value = Math.max(0, Math.min(product?.stock ?? 0, Math.floor(qty)));
+        const cap = product ? cartCap(product) : 0;
+        const value = Math.max(0, Math.min(cap, Math.floor(qty)));
         if (value <= 0) delete next[id];
         else next[id] = value;
         return next;

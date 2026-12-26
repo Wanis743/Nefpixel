@@ -342,6 +342,9 @@ export interface ProductInput {
   specs: string[];
   attributes?: Record<string, unknown>;
   supplierId?: string | null;
+  preorderEnabled?: boolean;
+  preorderEtaDays?: number;
+  preorderDeposit?: number;
   price: number;
   compareAtPrice: number | null;
   costPrice: number;
@@ -377,6 +380,9 @@ function productPayload(input: ProductInput) {
     specs: input.specs,
     ...(input.attributes ? { attributes: input.attributes } : {}),
     ...(input.supplierId !== undefined ? { supplier_id: input.supplierId } : {}),
+    preorder_enabled: Boolean(input.preorderEnabled),
+    preorder_eta_days: Math.min(180, Math.max(1, Math.round(Number(input.preorderEtaDays) || 10))),
+    preorder_deposit: Math.max(0, Number(input.preorderDeposit) || 0),
     price: input.price,
     compare_at_price: input.compareAtPrice,
     cost_price: input.costPrice,
@@ -603,6 +609,8 @@ export interface PromotionInput {
   discountValue: number;
   minOrderTotal: number;
   maxUses: number | null;
+  maxUsesPerCustomer?: number | null;
+  firstOrderOnly?: boolean;
   startsAt: string;
   endsAt: string | null;
   scope: PromotionScope;
@@ -621,6 +629,8 @@ export async function savePromotion(input: PromotionInput, id?: string): Promise
     discount_value: input.discountValue,
     min_order_total: input.minOrderTotal,
     max_uses: input.maxUses,
+    max_uses_per_customer: input.maxUsesPerCustomer ?? null,
+    first_order_only: Boolean(input.firstOrderOnly),
     starts_at: input.startsAt,
     ends_at: input.endsAt,
     scope: input.scope,
@@ -799,6 +809,12 @@ export interface SettingsInput {
   supportHours: string;
   defaultLang: "fr" | "en" | "ar";
   pendingOrderExpiryHours: number;
+  pickupEnabled: boolean;
+  pickupInstructions: string;
+  taxEnabled: boolean;
+  taxRatePercent: number;
+  quoteValidityHours: number;
+  nisNumber: string;
 }
 
 export async function saveSettings(input: SettingsInput): Promise<StoreSettings> {
@@ -831,6 +847,12 @@ export async function saveSettings(input: SettingsInput): Promise<StoreSettings>
       support_hours: input.supportHours.trim(),
       default_lang: input.defaultLang,
       pending_order_expiry_hours: input.pendingOrderExpiryHours,
+      pickup_enabled: input.pickupEnabled,
+      pickup_instructions: input.pickupInstructions.trim(),
+      tax_enabled: input.taxEnabled,
+      tax_rate_percent: input.taxRatePercent,
+      quote_validity_hours: input.quoteValidityHours,
+      nis_number: input.nisNumber.trim(),
     })
     .eq("id", 1)
     .select("*");
@@ -882,6 +904,7 @@ export async function deleteLegalPage(slug: string): Promise<void> {
 }
 
 export interface BuyingGuideInput {
+  slug?: string;
   title: Localized;
   body: Localized;
   categoryId: string | null;
@@ -897,6 +920,7 @@ export const fetchAllBuyingGuides = (): Promise<BuyingGuide[]> =>
 export async function saveBuyingGuide(input: BuyingGuideInput, id?: string): Promise<BuyingGuide> {
   const sb = requireSupabase();
   const payload = {
+    ...(input.slug ? { slug: input.slug.trim().toLowerCase() } : {}),
     title: input.title,
     body: input.body,
     category_id: input.categoryId,
@@ -973,7 +997,7 @@ export interface ManualOrderPayload {
     city_id?: number;
     address: string;
   };
-  delivery: { method: "home" | "relay" };
+  delivery: { method: "home" | "relay" | "pickup" };
   items: { product_id: string; quantity: number }[];
   payment_method: string;
   payment_status: string;
@@ -1126,4 +1150,223 @@ export async function fetchRecentOrderTick(): Promise<{ id: string; orderNumber:
     orderNumber: String(r.order_number || ""),
     total: Number(r.total ?? 0),
   }));
+}
+
+// ---------------------------------------------------------------------------
+// Batch 4: Q&A moderation, price alerts, saved carts, fiscal docs, finance & COD remittances
+// ---------------------------------------------------------------------------
+export interface AdminQuestionRow {
+  id: string;
+  product_id: string;
+  product_name: string;
+  product_slug: string;
+  author_name: string;
+  phone: string;
+  question: string;
+  answer: string;
+  status: "pending" | "answered" | "hidden";
+  created_at: string;
+  answered_at: string | null;
+}
+
+export async function fetchAdminQuestions(status = "all"): Promise<AdminQuestionRow[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_questions", { p_status: status, p_limit: 200 });
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? (data as AdminQuestionRow[]) : [];
+}
+
+export async function answerQuestion(input: { id: string; answer: string; status: "pending" | "answered" | "hidden" }): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_answer_question", {
+    p_question_id: input.id,
+    p_answer: input.answer,
+    p_status: input.status,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export interface PriceAlertRow {
+  id: string;
+  product_id: string;
+  product_name: string;
+  product_slug: string;
+  phone: string;
+  target_price: number | null;
+  reference_price: number;
+  current_price: number;
+  stock: number;
+  is_target_reached: boolean;
+  status: "active" | "notified" | "cancelled";
+  created_at: string;
+}
+
+export async function fetchPriceAlerts(status = "active"): Promise<PriceAlertRow[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_price_alerts", { p_status: status, p_limit: 300 });
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? (data as PriceAlertRow[]) : [];
+}
+
+export async function markPriceAlertsNotified(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const { error } = await requireSupabase().rpc("admin_mark_price_alerts_notified", { p_ids: ids });
+  if (error) throw new Error(error.message);
+}
+
+export interface SavedCartRow {
+  id: string;
+  phone: string;
+  customer_name: string;
+  item_count: number;
+  product_names: string[];
+  subtotal: number;
+  status: "open" | "converted" | "archived";
+  created_at: string;
+  expires_at: string;
+  cart_path: string;
+}
+
+export async function fetchSavedCarts(): Promise<SavedCartRow[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_saved_carts", { p_limit: 200 });
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? (data as SavedCartRow[]) : [];
+}
+
+export async function archiveSavedCart(id: string): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_archive_saved_cart", { p_id: id });
+  if (error) throw new Error(error.message);
+}
+
+export async function fetchAdminOrderDocument(orderId: string, docType: "auto" | "invoice" | "quote" | "receipt" = "auto"): Promise<import("./orderDoc").OrderDocument> {
+  const { data, error } = await requireSupabase().rpc("admin_get_order_document", { p_order_id: orderId, p_doc_type: docType });
+  if (error) throw new Error(error.message);
+  return data as import("./orderDoc").OrderDocument;
+}
+
+export interface FinanceMonthRow {
+  month: string;
+  revenue: number;
+  orders: number;
+  gross_profit: number;
+  expenses: number;
+  net_profit: number;
+  by_category: Record<string, number>;
+}
+
+export interface FinanceReport {
+  months: number;
+  rows: FinanceMonthRow[];
+  totals: { revenue: number; gross_profit: number; expenses: number; net_profit: number };
+}
+
+export async function fetchFinanceReport(months = 6): Promise<FinanceReport> {
+  const { data, error } = await requireSupabase().rpc("get_finance_report", { p_months: months });
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as Record<string, any>;
+  return {
+    months: Number(r.months ?? months),
+    rows: Array.isArray(r.rows) ? r.rows.map((x: any) => ({
+      month: String(x.month),
+      revenue: Number(x.revenue || 0),
+      orders: Number(x.orders || 0),
+      gross_profit: Number(x.gross_profit || 0),
+      expenses: Number(x.expenses || 0),
+      net_profit: Number(x.net_profit || 0),
+      by_category: (x.by_category && typeof x.by_category === "object") ? x.by_category : {},
+    })) : [],
+    totals: {
+      revenue: Number(r.totals?.revenue ?? 0),
+      gross_profit: Number(r.totals?.gross_profit ?? 0),
+      expenses: Number(r.totals?.expenses ?? 0),
+      net_profit: Number(r.totals?.net_profit ?? 0),
+    },
+  };
+}
+
+export interface ExpenseRow {
+  id: string;
+  expense_date: string;
+  category: string;
+  label: string;
+  amount: number;
+  notes: string;
+}
+
+export async function fetchExpenses(limit = 150): Promise<ExpenseRow[]> {
+  const { data, error } = await requireSupabase()
+    .from("expenses")
+    .select("id,expense_date,category,label,amount,notes")
+    .order("expense_date", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as Record<string, any>[]).map((r) => ({
+    id: String(r.id), expense_date: String(r.expense_date), category: String(r.category),
+    label: String(r.label), amount: Number(r.amount), notes: String(r.notes || ""),
+  }));
+}
+
+export async function createExpense(input: { expenseDate: string; category: string; label: string; amount: number; notes?: string }): Promise<void> {
+  const { error } = await requireSupabase().from("expenses").insert({
+    expense_date: input.expenseDate,
+    category: input.category,
+    label: input.label.trim(),
+    amount: input.amount,
+    notes: (input.notes || "").trim(),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteExpense(id: string): Promise<void> {
+  const { error } = await requireSupabase().from("expenses").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export interface CodSummary {
+  by_carrier: { carrier: string; unremitted_orders: number; unremitted_total: number }[];
+  batches: {
+    id: string; carrier: string; reference: string; expected_total: number; received_amount: number | null;
+    fees_deducted: number; status: "pending" | "reconciled" | "discrepancy" | "cancelled";
+    notes: string; received_at: string | null; created_at: string; orders_count: number; order_numbers: string[];
+  }[];
+}
+
+export async function fetchCodSummary(): Promise<CodSummary> {
+  const { data, error } = await requireSupabase().rpc("admin_cod_summary");
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as any;
+  return { by_carrier: Array.isArray(r.by_carrier) ? r.by_carrier : [], batches: Array.isArray(r.batches) ? r.batches : [] };
+}
+
+export interface UnremittedOrder {
+  id: string; order_number: string; total: number; carrier: string; delivered_at: string | null; customer_phone: string;
+}
+
+export async function fetchUnremittedCodOrders(carrier?: string): Promise<UnremittedOrder[]> {
+  const { data, error } = await requireSupabase().rpc("admin_unremitted_cod_orders", { p_carrier: carrier || null });
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? (data as UnremittedOrder[]) : [];
+}
+
+export async function createRemittanceBatch(input: { carrier: string; orderIds: string[]; reference?: string; fees?: number; notes?: string }): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_create_remittance", {
+    p_carrier: input.carrier,
+    p_order_ids: input.orderIds,
+    p_reference: input.reference || "",
+    p_fees: input.fees || 0,
+    p_notes: input.notes || "",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function recordRemittanceReceipt(input: { id: string; receivedAmount: number; fees: number; notes?: string }): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_record_remittance_receipt", {
+    p_remittance_id: input.id,
+    p_received_amount: input.receivedAmount,
+    p_fees: input.fees,
+    p_notes: input.notes || "",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function cancelRemittanceBatch(id: string): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_cancel_remittance", { p_remittance_id: id });
+  if (error) throw new Error(error.message);
 }

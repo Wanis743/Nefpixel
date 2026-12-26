@@ -37,7 +37,7 @@ export function ManualOrderDrawer({
   const [wilayaCode, setWilayaCode] = useState("16");
   const [cityId, setCityId] = useState<number | "">("");
   const [address, setAddress] = useState("");
-  const [method, setMethod] = useState<"home" | "relay">("home");
+  const [method, setMethod] = useState<"home" | "relay" | "pickup">("home");
   const [payMethod, setPayMethod] = useState("cod");
   const [payStatus, setPayStatus] = useState("unpaid");
   const [orderStatus, setOrderStatus] = useState<"pending" | "confirmed">("confirmed");
@@ -65,7 +65,9 @@ export function ManualOrderDrawer({
   const deliveryFee = feeOverride.trim() !== ""
     ? Number(feeOverride)
     : wilaya
-      ? method === "relay"
+      ? method === "pickup"
+        ? 0
+        : method === "relay"
         ? (wilaya.relayFee ?? wilaya.homeFee)
         : wilaya.homeFee
       : 0;
@@ -121,7 +123,7 @@ export function ManualOrderDrawer({
         phone: cleanPhone,
         wilaya_code: wilayaCode,
         ...(cityToSend ? { city_id: cityToSend } : {}),
-        address: method === "home" ? address.trim() : `Relay pickup — ${wilaya?.nameEn || wilayaCode}`,
+        address: method === "home" ? address.trim() : method === "pickup" ? "Retrait en magasin" : `Relay pickup — ${wilaya?.nameEn || wilayaCode}`,
       },
       delivery: { method },
       items: lines.map((l) => ({ product_id: l.product.id, quantity: l.quantity })),
@@ -178,9 +180,10 @@ export function ManualOrderDrawer({
             </select>
           </label>
           <label>
-            {t("Delivery method")}<select value={method} onChange={(e) => setMethod(e.target.value as "home" | "relay")}>
+            {t("Delivery method")}<select value={method} onChange={(e) => setMethod(e.target.value as "home" | "relay" | "pickup")}>
               <option value="home">{t("Home delivery")}</option>
               <option value="relay">{t("Relay office")}</option>
+              <option value="pickup">{t("Store pickup")}</option>
             </select>
           </label>
         </div>

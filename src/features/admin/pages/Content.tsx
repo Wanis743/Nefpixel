@@ -664,6 +664,7 @@ function GuideForm({
   const [body, setBody] = useState<Localized>(guide?.body ?? { ...EMPTY_LOCALIZED });
   const [categoryId, setCategoryId] = useState(guide?.categoryId ?? "");
   const [sortOrder, setSortOrder] = useState(String(guide?.sortOrder ?? 0));
+  const [slug, setSlug] = useState(guide?.slug ?? "");
   const [isActive, setIsActive] = useState(guide?.isActive ?? true);
   const [error, setError] = useState("");
 
@@ -679,6 +680,7 @@ function GuideForm({
     if (title.en.trim().length < 2) return setError(t("English title is required."));
     if (body.en.trim().length < 10) return setError(t("English guide text is required."));
     mutation.mutate({
+      slug: slug.trim() || undefined,
       title: completeLocalized(title, ""),
       body: completeLocalized(body, ""),
       categoryId: categoryId || null,
@@ -691,6 +693,11 @@ function GuideForm({
     <form className="adm-form" onSubmit={submit}>
       <LocaleFields label={t("Guide title")} value={title} onChange={setTitle} required />
       <LocaleFields label={t("Guide text")} value={body} onChange={setBody} multiline rows={4} required />
+      <label>
+        {t("URL slug (leave blank to auto-generate)")}
+        <input className="adm-input" dir="ltr" value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-"))} placeholder="auto-from-english-title" />
+        <small className="adm-muted">/guides/{slug || "auto"} {guide?.slug ? ` · ${t("Public URL")}: /guides/${guide.slug}` : ""}</small>
+      </label>
       <div className="adm-form-row">
         <label>
           {t("“Explore” button links to")}<select className="adm-select" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>

@@ -10,6 +10,9 @@ import ProductPage from "./features/storefront/ProductPage";
 import TrackPage from "./features/storefront/TrackPage";
 import LegalPage from "./features/storefront/LegalPage";
 import BuildQuotePage from "./features/storefront/BuildQuotePage";
+import { GuidesPage, GuidePage } from "./features/storefront/GuidesPage";
+import ContactPage from "./features/storefront/ContactPage";
+import UnsubscribePage from "./features/storefront/UnsubscribePage";
 import StorefrontShell from "./features/storefront/StorefrontShell";
 import { useSmoothScroll } from "./lib/smoothScroll";
 import { trackMetaEvent } from "./lib/metaPixel";
@@ -39,6 +42,7 @@ const Newsletter = lazy(() => import("./features/admin/pages/Newsletter"));
 const Settings = lazy(() => import("./features/admin/pages/Settings"));
 const Suppliers = lazy(() => import("./features/admin/pages/Suppliers"));
 const Activity = lazy(() => import("./features/admin/pages/Activity"));
+const Finance = lazy(() => import("./features/admin/pages/Finance"));
 const Staff = lazy(() => import("./features/admin/pages/Staff"));
 
 const queryClient = new QueryClient({
@@ -117,6 +121,10 @@ export default function App() {
                   }
                 />
                 <Route path="/legal" element={<Navigate to="/legal/privacy" replace />} />
+                <Route path="/guides" element={<StorefrontShell><GuidesPage /></StorefrontShell>} />
+                <Route path="/guides/:slug" element={<StorefrontShell><GuidePage /></StorefrontShell>} />
+                <Route path="/contact" element={<StorefrontShell><ContactPage /></StorefrontShell>} />
+                <Route path="/unsubscribe" element={<StorefrontShell><UnsubscribePage /></StorefrontShell>} />
                 <Route
                   path="/admin/login"
                   element={
@@ -193,6 +201,7 @@ export default function App() {
                       </RoleGate>
                     }
                   />
+                  <Route path="finance" element={<RoleGate min="manager"><Finance /></RoleGate>} />
                   <Route path="reviews" element={<Reviews />} />
                   <Route path="newsletter" element={<Newsletter />} />
                   <Route

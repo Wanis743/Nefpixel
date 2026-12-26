@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { fetchSavedCartByToken } from "../../lib/storefrontApi";
 import { Link, useSearchParams } from "react-router-dom";
 import { AlertTriangle, Check, Copy, MessageCircle, Package, ShoppingBag } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
@@ -23,21 +25,32 @@ export default function BuildQuotePage() {
   const [copied, setCopied] = useState(false);
 
   const parsed = useMemo(() => parseSharedBuild(searchParams), [searchParams]);
+  const savedToken = (searchParams.get("saved") || "").trim();
+  const savedQuery = useQuery({
+    queryKey: ["saved-cart-recovery", savedToken],
+    queryFn: () => fetchSavedCartByToken(savedToken),
+    enabled: /^[0-9a-f-]{36}$/i.test(savedToken),
+    retry: false,
+  });
+  const effectiveItems = useMemo(() => {
+    if (savedToken && savedQuery.data?.found && savedQuery.data.items.length) return savedQuery.data.items;
+    return parsed.items;
+  }, [savedToken, savedQuery.data, parsed.items]);
 
   const lines = useMemo(
     () =>
-      parsed.items
+      effectiveItems
         .map((entry) => {
           const product = products.find((p) => p.id === entry.id);
           return product ? { product, quantity: entry.quantity } : null;
         })
         .filter((x): x is { product: NonNullable<ReturnType<typeof products.find>>; quantity: number } => Boolean(x)),
-    [parsed, products],
+    [effectiveItems, products],
   );
 
   const total = lines.reduce((sum, l) => sum + l.product.price * l.quantity, 0);
   const unavailableCount = lines.filter((l) => l.product.stock <= 0).length;
-  const missingCount = Math.max(0, parsed.items.length - lines.length);
+  const missingCount = Math.max(0, effectiveItems.length - lines.length);
 
   const { warnings, notes } = useMemo(() => {
     const slotParts = lines

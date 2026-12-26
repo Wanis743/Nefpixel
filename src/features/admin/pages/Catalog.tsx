@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  fetchSuppliers,
   deleteBrand,
   deleteCategory,
   deleteProduct,
@@ -763,6 +764,11 @@ function ProductForm({
   const [isNew, setIsNew] = useState(product?.isNew ?? false);
   const [warrantyMonths, setWarrantyMonths] = useState(String(product?.warrantyMonths ?? "12"));
   const [sortOrder, setSortOrder] = useState(String(product?.sortOrder ?? "0"));
+  const [supplierId, setSupplierId] = useState(product?.supplierId ?? "");
+  const [preorderEnabled, setPreorderEnabled] = useState(product?.preorderEnabled ?? false);
+  const [preorderEtaDays, setPreorderEtaDays] = useState(String(product?.preorderEtaDays ?? "10"));
+  const [preorderDeposit, setPreorderDeposit] = useState(String(product?.preorderDeposit ?? "0"));
+  const suppliersQuery = useQuery({ queryKey: ["admin", "suppliers"], queryFn: fetchSuppliers });
   const [specsText, setSpecsText] = useState((product?.specs ?? []).join("\n"));
   const [attrSocket, setAttrSocket] = useState(String(product?.attributes?.socket ?? ""));
   const [attrRamType, setAttrRamType] = useState(String(product?.attributes?.ramType ?? ""));
@@ -843,6 +849,10 @@ function ProductForm({
       isNew,
       warrantyMonths: numWarranty,
       sortOrder: numSort,
+      supplierId: supplierId || null,
+      preorderEnabled,
+      preorderEtaDays: Math.max(1, Math.min(180, Number(preorderEtaDays) || 10)),
+      preorderDeposit: Math.max(0, Number(preorderDeposit) || 0),
     });
   }
 
@@ -904,7 +914,29 @@ function ProductForm({
         </label>
       </div>
 
-      <details className="adm-panel">
+                <section className="adm-panel" style={{ padding: 14, marginBottom: 12 }}>
+            <b>{t("Pre-order & supplier settings")}</b>
+            <div className="adm-form-row three" style={{ marginTop: 8 }}>
+              <label>
+                {t("Supplier (optional)")}
+                <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+                  <option value="">{t("Unassigned")}</option>
+                  {(suppliersQuery.data ?? []).map((sup) => <option key={sup.id} value={sup.id}>{sup.name}</option>)}
+                </select>
+              </label>
+              <label className="adm-check-label" style={{ alignSelf: "end" }}>
+                <input type="checkbox" checked={preorderEnabled} onChange={(e) => setPreorderEnabled(e.target.checked)} /> {t("Allow pre-orders when out of stock")}
+              </label>
+            </div>
+            {preorderEnabled && (
+              <div className="adm-form-row" style={{ marginTop: 8 }}>
+                <label>{t("Pre-order lead time (days)")}<input type="number" min="1" max="180" value={preorderEtaDays} onChange={(e) => setPreorderEtaDays(e.target.value)} /></label>
+                <label>{t("Indicative deposit (DZD)")}<input type="number" min="0" value={preorderDeposit} onChange={(e) => setPreorderDeposit(e.target.value)} /></label>
+              </div>
+            )}
+          </section>
+
+          <details className="adm-panel">
         <summary>{t("Landed cost calculator (USD/EUR → DZD)")}</summary>
         {(() => {
           const landed = (Number(fcCost) || 0) * (Number(fcRate) || 0) * (1 + (Number(fcExtra) || 0) / 100);

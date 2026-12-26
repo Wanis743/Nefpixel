@@ -121,7 +121,7 @@ await expectFail("customer role can no longer be assigned", () =>
 
 console.log("Public storefront access & column minimisation");
 const SAFE_PRODUCT_COLUMNS =
-  "id, sku, slug, name, brand_id, category_id, short_description, description, specs, price, compare_at_price, stock, image_url, gallery, use_cases, status, is_featured, is_new, warranty_months, weight_grams, sort_order, created_at, updated_at, attributes";
+  "id, sku, slug, name, brand_id, category_id, short_description, description, specs, price, compare_at_price, stock, image_url, gallery, use_cases, status, is_featured, is_new, warranty_months, weight_grams, sort_order, created_at, updated_at, attributes, preorder_enabled, preorder_eta_days, preorder_deposit";
 const publicView = await asRole("anon", null, async (tx) => {
   const products = await tx.query(`select ${SAFE_PRODUCT_COLUMNS} from public.products`);
   const categories = await tx.query("select id from public.categories");
@@ -815,6 +815,302 @@ await expectFail("anon cannot update supplier_id on products", () =>
 const supSupport = await asRole("authenticated", SUPPORT_ID, (tx) => tx.query("select count(*)::int as n from public.suppliers"));
 check("support role cannot read suppliers via manager policy", Number(supSupport.rows[0]?.n) === 0);
 await asRole("authenticated", MANAGER_ID, (tx) => tx.query("delete from public.suppliers where id = $1", [supId]));
+
+const CITY16 = Number((await db.query("select id from public.cities where wilaya_code = '16' order by name_fr limit 1")).rows[0].id);
+console.log("Batch 4: guides slugs, pickup, pre-orders, Q&A, price alerts, saved carts, invoices, promo limits, finance, COD remittance, unsubscribe");
+const asMgr = (fn) => asRole("authenticated", MANAGER_ID, fn);
+const asSupport = (fn) => asRole("authenticated", SUPPORT_ID, fn);
+const asSup = asSupport;
+const runAnon = (ip, fn) =>
+  db.transaction(async (tx) => {
+    await tx.exec("set local role anon");
+    await tx.query("select set_config('request.headers', $1, true)", [JSON.stringify({ "x-forwarded-for": ip })]);
+    await tx.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ role: "anon" })]);
+    return fn(tx);
+  });
+
+// Guides slugs
+const guideSlugs = await db.query("select count(*)::int as total, count(distinct slug)::int as uniq, count(*) filter (where slug is null or slug = '')::int as empty from public.buying_guides");
+check("all seeded guides have unique non-empty slugs", guideSlugs.rows[0].total === guideSlugs.rows[0].uniq && guideSlugs.rows[0].empty === 0, JSON.stringify(guideSlugs.rows[0]));
+const gInsert = await db.query("insert into public.buying_guides (title, body, sort_order, is_active) values ('{\"en\":\"Custom GPU Guide\",\"fr\":\"Guide GPU\",\"ar\":\"دليل\"}', '{\"en\":\"Body\",\"fr\":\"Corps\",\"ar\":\"نص\"}'::jsonb, 99, true) returning id, slug");
+check("guide insert without slug auto-generates slug", typeof gInsert.rows[0].slug === "string" && gInsert.rows[0].slug.startsWith("custom-gpu-guide"), JSON.stringify(gInsert.rows[0]));
+
+// Pickup delivery
+const pickupOrder = await runAnon("203.0.113.201", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Pickup Buyer", phone: "0552220001", wilaya_code: "16" },
+      delivery: { method: "pickup" },
+      items: [{ product_id: PID_B, quantity: 1 }],
+      payment_method: "cod",
+      notes: "",
+      idempotency_key: "pickup-test-000000000001",
+    },
+  }),
+);
+const pickupRow = (await db.query("select delivery_method, delivery_fee, city_id, address from public.orders where id = $1", [pickupOrder.order_id])).rows[0];
+check("guest pickup order places with 0 delivery fee and pickup address", pickupRow.delivery_method === "pickup" && Number(pickupRow.delivery_fee) === 0 && Boolean(pickupRow.city_id) && pickupRow.address.startsWith("Retrait en magasin"), JSON.stringify(pickupRow));
+
+await db.query("update public.store_settings set pickup_enabled = false where id = 1");
+await expectFail("pickup orders rejected when pickup_enabled=false", () =>
+  runAnon("203.0.113.202", (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: {
+        customer: { full_name: "Pickup Buyer2", phone: "0552220002", wilaya_code: "16" },
+        delivery: { method: "pickup" },
+        items: [{ product_id: PID_B, quantity: 1 }],
+        payment_method: "cod",
+        idempotency_key: "pickup-test-000000000002",
+      },
+    }),
+  ),
+);
+await db.query("update public.store_settings set pickup_enabled = true where id = 1");
+
+// Pre-orders: stock untouched on buy and on cancel
+const preorderPid = "30000000-0000-4000-8000-000000000020";
+await db.query("update public.products set stock = 0, preorder_enabled = true, preorder_eta_days = 14, preorder_deposit = 5000 where id = $1", [preorderPid]);
+const preOrder = await runAnon("203.0.113.203", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "PreOrder Buyer", phone: "0552220003", wilaya_code: "16" },
+      delivery: { method: "pickup" },
+      items: [{ product_id: preorderPid, quantity: 2 }],
+      payment_method: "cod",
+      idempotency_key: "preorder-test-000000000001",
+    },
+  }),
+);
+const preItem = (await db.query("select is_preorder, preorder_eta_days, unit_cost from public.order_items where order_id = $1", [preOrder.order_id])).rows[0];
+const stockAfterPre = (await db.query("select stock from public.products where id = $1", [preorderPid])).rows[0].stock;
+check("pre-order line flagged is_preorder with ETA and does not deduct stock", preItem.is_preorder === true && preItem.preorder_eta_days === 14 && stockAfterPre === 0, JSON.stringify({ preItem, stockAfterPre }));
+
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: preOrder.order_id, p_status: "confirmed" }));
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: preOrder.order_id, p_status: "cancelled" }));
+const stockAfterPreCancel = (await db.query("select stock from public.products where id = $1", [preorderPid])).rows[0].stock;
+check("cancelling pre-order does not create phantom stock", stockAfterPreCancel === 0, String(stockAfterPreCancel));
+
+// Mixed bag: in-stock + pre-order; cancel restores only in-stock item
+await db.query("update public.products set stock = 5 where id = $1", [PID_B]);
+const mixedOrder = await runAnon("203.0.113.204", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Mixed Buyer", phone: "0552220004", wilaya_code: "16" },
+      delivery: { method: "pickup" },
+      items: [{ product_id: PID_B, quantity: 2 }, { product_id: preorderPid, quantity: 1 }],
+      payment_method: "cod",
+      idempotency_key: "mixed-test-0000000000001",
+    },
+  }),
+);
+const stockMixedBefore = (await db.query("select stock from public.products where id = $1", [PID_B])).rows[0].stock;
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: mixedOrder.order_id, p_status: "cancelled" }));
+const stockMixedAfter = (await db.query("select stock from public.products where id = $1", [PID_B])).rows[0].stock;
+const stockPreMixedAfter = (await db.query("select stock from public.products where id = $1", [preorderPid])).rows[0].stock;
+check("mixed order deducts/restores only non-preorder stock", stockMixedBefore === 3 && stockMixedAfter === 5 && stockPreMixedAfter === 0, JSON.stringify({ stockMixedBefore, stockMixedAfter, stockPreMixedAfter }));
+
+// Product Q&A
+await expectFail("anon cannot select product_questions table directly", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.product_questions")),
+);
+const qRes = await runAnon("203.0.113.205", (tx) => rpc(tx, "submit_product_question", { p_product_id: PID_B, p_author_name: "Karim", p_question: "Est-ce compatible avec une alimentation 650W ?", p_phone: "0552220005" }));
+check("guest question submitted in pending status", Boolean(qRes.id));
+const qPublicBefore = await runAnon("203.0.113.206", (tx) => rpc(tx, "get_product_questions", { p_product_id: PID_B }));
+check("unanswered pending question hidden from public Q&A", !qPublicBefore.some((q) => q.id === qRes.id));
+await expectFail("anon cannot answer questions", () =>
+  asRole("anon", null, (tx) => rpc(tx, "admin_answer_question", { p_question_id: qRes.id, p_answer: "Oui" })),
+);
+await asMgr((tx) => rpc(tx, "admin_answer_question", { p_question_id: qRes.id, p_answer: "Oui, 650W suffisent largement.", p_status: "answered" }));
+const qPublicAfter = await runAnon("203.0.113.207", (tx) => rpc(tx, "get_product_questions", { p_product_id: PID_B }));
+const pubQ = qPublicAfter.find((q) => q.id === qRes.id);
+check("answered question appears publicly without phone number", Boolean(pubQ) && pubQ.answer.startsWith("Oui") && !("phone" in pubQ), JSON.stringify(pubQ));
+
+// Price alerts
+await expectFail("price alert target above current price rejected", () =>
+  runAnon("203.0.113.208", (tx) => rpc(tx, "request_price_alert", { p_product_id: PID_B, p_phone: "0552220006", p_target_price: 999999999 })),
+);
+const curBPrice = Number((await db.query("select price from public.products where id = $1", [PID_B])).rows[0].price);
+await runAnon("203.0.113.209", (tx) => rpc(tx, "request_price_alert", { p_product_id: PID_B, p_phone: "0552220006", p_target_price: Math.round(curBPrice * 0.8) }));
+await runAnon("203.0.113.210", (tx) => rpc(tx, "request_price_alert", { p_product_id: PID_B, p_phone: "0552220006", p_target_price: Math.round(curBPrice * 0.75) }));
+const paCount = (await db.query("select count(*)::int as n from public.price_alerts where product_id = $1 and phone = '0552220006' and status = 'active'", [PID_B])).rows[0].n;
+check("duplicate active price alert upserts instead of duplicating", paCount === 1);
+await expectFail("anon cannot call admin_list_price_alerts", () =>
+  asRole("anon", null, (tx) => rpc(tx, "admin_list_price_alerts", {})),
+);
+const paListBefore = await asMgr((tx) => rpc(tx, "admin_list_price_alerts", { p_status: "active" }));
+check("price alert is_target_reached false before drop", paListBefore.find((a) => a.id) && !paListBefore.find((a) => a.phone === "0552220006")?.is_target_reached);
+await db.query("update public.products set price = $2 where id = $1", [PID_B, Math.round(curBPrice * 0.7)]);
+const paListAfter = await asMgr((tx) => rpc(tx, "admin_list_price_alerts", { p_status: "active" }));
+const paRow = paListAfter.find((a) => a.phone === "0552220006");
+check("price alert is_target_reached true once price drops below target", paRow?.is_target_reached === true, JSON.stringify(paRow));
+await asMgr((tx) => rpc(tx, "admin_mark_price_alerts_notified", { p_ids: `{${paRow.id}}` }));
+const paStatus = (await db.query("select status from public.price_alerts where id = $1", [paRow.id])).rows[0].status;
+check("admin marks price alert as notified", paStatus === "notified");
+await db.query("update public.products set price = $2 where id = $1", [PID_B, curBPrice]);
+
+// Saved carts & auto-conversion
+const sc = await runAnon("203.0.113.211", (tx) => rpc(tx, "save_cart_snapshot", { p_phone: "0552220007", p_customer_name: "Saved Shopper", p_items: [{ product_id: PID_B, quantity: 2, unit_price: 1 }] }));
+check("save_cart_snapshot computes server-side subtotal and returns recovery path", sc.subtotal === curBPrice * 2 && sc.cart_path.startsWith("/build?saved="), JSON.stringify(sc));
+const scGet = await runAnon("203.0.113.212", (tx) => rpc(tx, "get_saved_cart", { p_token: sc.token }));
+check("get_saved_cart returns items by unguessable token", scGet.found === true && scGet.items[0].quantity === 2 && scGet.items[0].id === PID_B, JSON.stringify(scGet));
+await runAnon("203.0.113.213", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Saved Shopper", phone: "0552220007", wilaya_code: "16" },
+      delivery: { method: "pickup" },
+      items: [{ product_id: PID_B, quantity: 1 }],
+      payment_method: "cod",
+      idempotency_key: "saved-convert-000000001",
+    },
+  }),
+);
+const scConv = (await db.query("select status from public.saved_carts where token = $1", [sc.token])).rows[0].status;
+check("saved cart auto-marks converted after matching phone order", scConv === "converted", scConv);
+
+// Fiscal invoices: numbering, immutability, docs, tax math, no cost leak
+const invOrder = await runAnon("203.0.113.214", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Invoice Buyer", phone: "0552220008", wilaya_code: "16", city_id: CITY16, address: "1 Rue Invoice" },
+      delivery: { method: "home" },
+      items: [{ product_id: PID_B, quantity: 2 }],
+      payment_method: "cod",
+      idempotency_key: "invoice-test-00000000001",
+    },
+  }),
+);
+const docPending = await runAnon("203.0.113.215", (tx) => rpc(tx, "get_guest_invoice", { p_order_number: invOrder.order_number, p_phone: "0552220008" }));
+check("pending order guest document is a Devis quote with validity date", docPending.doc_type === "quote" && docPending.doc_number.startsWith("DEV-") && Boolean(docPending.valid_until), JSON.stringify(docPending.doc_type));
+await expectFail("get_guest_invoice rejects wrong phone", () =>
+  runAnon("203.0.113.216", (tx) => rpc(tx, "get_guest_invoice", { p_order_number: invOrder.order_number, p_phone: "0559999998" })),
+);
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: invOrder.order_id, p_status: "confirmed" }));
+const invNumAfterConfirm = (await db.query("select invoice_number from public.orders where id = $1", [invOrder.order_id])).rows[0].invoice_number;
+check("order confirmation auto-issues sequential FA- invoice number", Boolean(invNumAfterConfirm) && invNumAfterConfirm.startsWith("FA-"), String(invNumAfterConfirm));
+await expectFail("issued invoice_number is immutable", () =>
+  db.query("update public.orders set invoice_number = 'FA-HACK' where id = $1", [invOrder.order_id]),
+);
+await expectFail("unpaid order cannot print payment receipt", () =>
+  runAnon("203.0.113.217", (tx) => rpc(tx, "get_guest_invoice", { p_order_number: invOrder.order_number, p_phone: "0552220008", p_doc_type: "receipt" })),
+);
+await db.query("update public.orders set payment_status = 'paid' where id = $1", [invOrder.order_id]);
+await db.query("update public.store_settings set tax_enabled = true, tax_rate_percent = 19, rc_number = 'RC16/00-123', nif_number = '001616123456789' where id = 1");
+const docTax = await runAnon("203.0.113.218", (tx) => rpc(tx, "get_guest_invoice", { p_order_number: invOrder.order_number, p_phone: "0552220008", p_doc_type: "receipt" }));
+check("paid receipt available with REC- prefix and tax math balances", docTax.doc_type === "receipt" && docTax.doc_number.startsWith("REC-") && Math.abs(Number(docTax.totals.tax_base) + Number(docTax.totals.tax_amount) - Number(docTax.totals.total)) <= 0.05, JSON.stringify(docTax.totals));
+check("guest document never leaks unit_cost or cost_price", !JSON.stringify(docTax).includes("unit_cost") && !JSON.stringify(docTax).includes("cost_price") && docTax.store.rc_number === "RC16/00-123");
+await db.query("update public.store_settings set tax_enabled = false where id = 1");
+
+// Promo per-customer, first-order-only, and cancellation rollback of used_count
+await db.query("insert into public.promotions (code, name, discount_type, discount_value, min_order_total, status, starts_at, scope, max_uses_per_customer) values ('ONCEPERCUST', 'Once per customer', 'percent', 10, 0, 'active', now() - interval '1 hour', 'all', 1)");
+const promoPreview1 = await runAnon("203.0.113.220", (tx) => rpc(tx, "validate_promotion", { p_code: "ONCEPERCUST", p_items: [{ product_id: PID_B, quantity: 1 }], p_phone: "0552220010" }));
+check("validate_promotion accepts first use for fresh phone", promoPreview1.valid === true, JSON.stringify(promoPreview1));
+const pOrd1 = await runAnon("203.0.113.221", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Promo User", phone: "0552220010", wilaya_code: "16", city_id: CITY16, address: "10 Rue Promo" },
+      delivery: { method: "home" }, items: [{ product_id: PID_B, quantity: 1 }], promo_code: "ONCEPERCUST", payment_method: "cod", idempotency_key: "promo-once-000000000001",
+    },
+  }),
+);
+const promoPreview2 = await runAnon("203.0.113.222", (tx) => rpc(tx, "validate_promotion", { p_code: "ONCEPERCUST", p_items: [{ product_id: PID_B, quantity: 1 }], p_phone: "0552220010" }));
+check("validate_promotion rejects second use on same phone", promoPreview2.valid === false, JSON.stringify(promoPreview2));
+await expectFail("place_order blocks repeat phone usage of capped promo", () =>
+  runAnon("203.0.113.223", (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: {
+        customer: { full_name: "Promo User", phone: "0552220010", wilaya_code: "16", city_id: CITY16, address: "10 Rue Promo" },
+        delivery: { method: "home" }, items: [{ product_id: PID_B, quantity: 1 }], promo_code: "ONCEPERCUST", payment_method: "cod", idempotency_key: "promo-once-000000000002",
+      },
+    }),
+  ),
+);
+const usedAfter1 = (await db.query("select used_count from public.promotions where code = 'ONCEPERCUST'")).rows[0].used_count;
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: pOrd1.order_id, p_status: "cancelled" }));
+const usedAfterCancel = (await db.query("select used_count from public.promotions where code = 'ONCEPERCUST'")).rows[0].used_count;
+const redCountAfterCancel = (await db.query("select count(*)::int as n from public.promotion_redemptions where order_id = $1", [pOrd1.order_id])).rows[0].n;
+check("cancelling promo order rolls back used_count and redemption ledger", usedAfter1 === 1 && usedAfterCancel === 0 && redCountAfterCancel === 0, JSON.stringify({ usedAfter1, usedAfterCancel, redCountAfterCancel }));
+await runAnon("203.0.113.224", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Promo User", phone: "0552220010", wilaya_code: "16", city_id: CITY16, address: "10 Rue Promo" },
+      delivery: { method: "home" }, items: [{ product_id: PID_B, quantity: 1 }], promo_code: "ONCEPERCUST", payment_method: "cod", idempotency_key: "promo-once-000000000003",
+    },
+  }),
+);
+check("customer can reuse promo after their earlier order was cancelled", true);
+
+await db.query("insert into public.promotions (code, name, discount_type, discount_value, min_order_total, status, starts_at, scope, first_order_only) values ('FIRSTONLY', 'First order only', 'percent', 5, 0, 'active', now() - interval '1 hour', 'all', true)");
+await expectFail("first_order_only promo rejected for phone with prior orders", () =>
+  runAnon("203.0.113.225", (tx) =>
+    rpc(tx, "place_order", {
+      p_payload: {
+        customer: { full_name: "Promo User", phone: "0552220010", wilaya_code: "16", city_id: CITY16, address: "10 Rue Promo" },
+        delivery: { method: "home" }, items: [{ product_id: PID_B, quantity: 1 }], promo_code: "FIRSTONLY", payment_method: "cod", idempotency_key: "promo-first-00000000001",
+      },
+    }),
+  ),
+);
+await runAnon("203.0.113.226", (tx) =>
+  rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Brand New Buyer", phone: "0552220011", wilaya_code: "16", city_id: CITY16, address: "11 Rue New" },
+      delivery: { method: "home" }, items: [{ product_id: PID_B, quantity: 1 }], promo_code: "FIRSTONLY", payment_method: "cod", idempotency_key: "promo-first-00000000002",
+    },
+  }),
+);
+check("first_order_only promo accepted for brand-new phone", true);
+
+// Expenses, Finance report & role gates
+await expectFail("anon cannot read expenses table", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.expenses")),
+);
+await expectFail("support role denied get_finance_report (manager+ only)", () =>
+  asSup((tx) => rpc(tx, "get_finance_report", { p_months: 3 })),
+);
+await asMgr((tx) => tx.query("insert into public.expenses (expense_date, category, label, amount) values (current_date, 'ads', 'Meta ads test', 25000), (current_date, 'rent', 'Local rent', 60000)"));
+await expectFail("expense amount must be positive", () =>
+  asMgr((tx) => tx.query("insert into public.expenses (category, label, amount) values ('other', 'bad', -5)")),
+);
+const fin = await asMgr((tx) => rpc(tx, "get_finance_report", { p_months: 3 }));
+const curMonth = new Date().toISOString().slice(0, 7);
+const finCur = fin.rows.find((r) => r.month === curMonth);
+check("get_finance_report returns monthly P&L with expenses and net profit", fin.rows.length === 3 && Number(finCur.expenses) >= 85000 && Math.abs(Number(finCur.gross_profit) - Number(finCur.expenses) - Number(finCur.net_profit)) <= 2, JSON.stringify(finCur));
+
+// COD remittance reconciliation
+await db.query("update public.products set stock = 50 where id = $1", [PID_B]);
+await expectFail("support role denied admin_cod_summary", () =>
+  asSup((tx) => rpc(tx, "admin_cod_summary")),
+);
+const codMan = await asMgr((tx) =>
+  rpc(tx, "admin_create_order", {
+    p_order: {
+      customer: { full_name: "COD Remit Buyer", phone: "0552220012", wilaya_code: "16", address: "12 Rue COD" },
+      delivery: { method: "home" }, items: [{ product_id: PID_B, quantity: 1 }], payment_method: "cod", payment_status: "unpaid", source: "phone", status: "confirmed", notes: "",
+    },
+  }),
+);
+await db.query("update public.orders set carrier = 'YalidineTest' where id = $1", [codMan.order_id]);
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: codMan.order_id, p_status: "processing" }));
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: codMan.order_id, p_status: "shipped" }));
+await asMgr((tx) => rpc(tx, "admin_update_order_status", { p_order_id: codMan.order_id, p_status: "delivered" }));
+const codSummary = await asMgr((tx) => rpc(tx, "admin_cod_summary"));
+check("unremitted delivered COD order appears in courier summary", codSummary.by_carrier.some((c) => c.carrier === "YalidineTest"), JSON.stringify(codSummary.by_carrier));
+const rem = await asMgr((tx) => rpc(tx, "admin_create_remittance", { p_carrier: "YalidineTest", p_order_ids: `{${codMan.order_id}}`, p_reference: "YAL-TEST-1", p_fees: 0 }));
+check("remittance batch links order and sets expected_total", Number(rem.expected_total) > 0);
+const recOk = await asMgr((tx) => rpc(tx, "admin_record_remittance_receipt", { p_remittance_id: rem.id, p_received_amount: Number(rem.expected_total), p_fees: 0 }));
+check("exact remittance receipt marks batch reconciled", recOk.status === "reconciled", JSON.stringify(recOk));
+const recBad = await asMgr((tx) => rpc(tx, "admin_record_remittance_receipt", { p_remittance_id: rem.id, p_received_amount: 100, p_fees: 0 }));
+check("short remittance receipt flags discrepancy", recBad.status === "discrepancy");
+await asMgr((tx) => rpc(tx, "admin_cancel_remittance", { p_remittance_id: rem.id }));
+const orderUnlinked = (await db.query("select remittance_id from public.orders where id = $1", [codMan.order_id])).rows[0].remittance_id;
+check("cancelling remittance unlinks orders", orderUnlinked === null);
+
+// Newsletter unsubscribe RPC
+const nlIns = await db.query("insert into public.newsletter_subscribers (email, locale, status) values ('unsub-test@nefpixel.test', 'fr', 'subscribed') returning unsubscribe_token");
+const nlToken = nlIns.rows[0].unsubscribe_token;
+const unRes = await runAnon("203.0.113.227", (tx) => rpc(tx, "unsubscribe_newsletter", { p_token: nlToken }));
+const nlStatus = (await db.query("select status from public.newsletter_subscribers where unsubscribe_token = $1", [nlToken])).rows[0].status;
+check("token newsletter unsubscribe works anonymously", unRes.ok === true && nlStatus === "unsubscribed", JSON.stringify({ unRes, nlStatus }));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();

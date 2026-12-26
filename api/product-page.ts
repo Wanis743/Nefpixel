@@ -73,7 +73,7 @@ function productMetaDescription(
 
 function buildProductJsonLd(input: {
   product: {
-    name: string; sku: string; price: number; stock: number;
+    name: string; sku: string; price: number; stock: number; preorder_enabled?: boolean;
     imageUrl: string | null; gallery: string[]; shortDescription: Localized; description: Localized;
   };
   url: string;
@@ -103,7 +103,7 @@ function buildProductJsonLd(input: {
       url,
       priceCurrency: "DZD",
       price: String(Math.max(0, Math.round(product.price))),
-      availability: product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+      availability: product.stock > 0 ? "https://schema.org/InStock" : product.preorder_enabled ? "https://schema.org/PreOrder" : "https://schema.org/OutOfStock",
       itemCondition: "https://schema.org/NewCondition",
     },
   };
@@ -189,6 +189,7 @@ function buildTagsForProduct(
     specs: Array.isArray(row.specs) ? (row.specs as string[]) : [],
     price: Number(row.price) || 0,
     stock: Number(row.stock) || 0,
+    preorder_enabled: Boolean(row.preorder_enabled),
     imageUrl: (row.image_url as string | null) ?? null,
     gallery: Array.isArray(row.gallery) ? (row.gallery as string[]) : [],
   };
@@ -279,7 +280,7 @@ export async function GET(request: Request): Promise<Response> {
 
     const headers = { apikey: config.anonKey, Authorization: `Bearer ${config.anonKey}` };
     const productRes = await fetch(
-      `${config.url}/rest/v1/products?select=name,slug,sku,price,stock,image_url,gallery,short_description,description,specs,brand_id&slug=eq.${encodeURIComponent(slug)}&status=eq.active&limit=1`,
+      `${config.url}/rest/v1/products?select=name,slug,sku,price,stock,image_url,gallery,short_description,description,specs,brand_id,preorder_enabled&slug=eq.${encodeURIComponent(slug)}&status=eq.active&limit=1`,
       { headers, signal: AbortSignal.timeout(8000) },
     );
 

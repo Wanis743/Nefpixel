@@ -60,7 +60,7 @@ export async function fetchPublicSettings(): Promise<StoreSettings> {
  * metadata are deliberately excluded from the anonymous API surface.
  */
 export const PUBLIC_PRODUCT_COLUMNS =
-  "id,sku,slug,name,brand_id,category_id,short_description,description,specs,attributes,price,compare_at_price,stock,image_url,gallery,use_cases,status,is_featured,is_new,warranty_months,weight_grams,sort_order,created_at,updated_at";
+  "id,sku,slug,name,brand_id,category_id,short_description,description,specs,attributes,price,compare_at_price,stock,image_url,gallery,use_cases,status,is_featured,is_new,warranty_months,weight_grams,sort_order,created_at,updated_at,preorder_enabled,preorder_eta_days,preorder_deposit";
 export const PUBLIC_REVIEW_COLUMNS =
   "id,product_id,author_name,rating,title,body,status,is_verified,created_at";
 
@@ -166,6 +166,7 @@ export async function fetchLegalPage(slug: string): Promise<LegalPage | null> {
 export async function validatePromotion(
   code: string,
   items: { product_id: string; quantity: number }[],
+  pPhone?: string | null,
 ): Promise<PromoValidation> {
   const sb = requirePublicSupabase();
   const cleanCode = stripControl(code, 24).toUpperCase();
@@ -174,7 +175,7 @@ export async function validatePromotion(
     product_id: item.product_id,
     quantity: Math.max(1, Math.min(50, Math.floor(Number(item.quantity) || 1))),
   }));
-  const { data, error } = await sb.rpc("validate_promotion", { p_code: cleanCode, p_items: cleanItems });
+  const { data, error } = await sb.rpc("validate_promotion", { p_code: cleanCode, p_items: cleanItems, ...(pPhone ? { p_phone: pPhone } : {}) });
   if (error) throw new Error(error.message);
   const r = (data ?? {}) as Record<string, unknown>;
   return {
@@ -194,10 +195,10 @@ export interface PlaceOrderInput {
     phone: string;
     email?: string;
     wilaya_code: string;
-    city_id: number;
+    city_id?: number | null;
     address: string;
   };
-  delivery: { method: "home" | "relay" };
+  delivery: { method: "home" | "relay" | "pickup" };
   items: { product_id: string; quantity: number }[];
   promo_code?: string | null;
   payment_method: PaymentMethod;
@@ -389,4 +390,93 @@ export async function trackRma(orderNumber: string, phone: string): Promise<RmaT
     customerNote: String(r.customer_note || ""),
     createdAt: String(r.created_at || ""),
   }));
+}
+
+export interface ProductQuestionPublic {
+  id: string;
+  author_name: string;
+  question: string;
+  answer: string;
+  answered_at: string | null;
+  created_at: string;
+}
+
+export async function fetchProductQuestions(productId: string): Promise<ProductQuestionPublic[]> {
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("get_product_questions", { p_product_id: productId, p_limit: 30 });
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? (data as ProductQuestionPublic[]) : [];
+}
+
+export async function submitProductQuestion(input: { productId: string; authorName: string; question: string; phone?: string }): Promise<void> {
+  const sb = requirePublicSupabase();
+  const { error } = await sb.rpc("submit_product_question", {
+    p_product_id: input.productId,
+    p_author_name: input.authorName,
+    p_question: input.question,
+    p_phone: input.phone || "",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function requestPriceAlert(input: { productId: string; phone: string; targetPrice?: number | null }): Promise<void> {
+  const sb = requirePublicSupabase();
+  const { error } = await sb.rpc("request_price_alert", {
+    p_product_id: input.productId,
+    p_phone: input.phone,
+    p_target_price: input.targetPrice ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function saveCartSnapshot(input: { phone: string; customerName?: string; items: { product_id: string; quantity: number }[] }): Promise<{
+  token: string;
+  cartPath: string;
+  subtotal: number;
+  expiresAt: string;
+}> {
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("save_cart_snapshot", {
+    p_phone: input.phone,
+    p_customer_name: input.customerName || "",
+    p_items: input.items,
+  });
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as Record<string, unknown>;
+  return {
+    token: String(r.token || ""),
+    cartPath: String(r.cart_path || ""),
+    subtotal: Number(r.subtotal || 0),
+    expiresAt: String(r.expires_at || ""),
+  };
+}
+
+export async function fetchSavedCartByToken(token: string): Promise<{ found: boolean; items: { id: string; quantity: number }[] }> {
+  if (!/^[0-9a-f-]{36}$/i.test(token)) return { found: false, items: [] };
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("get_saved_cart", { p_token: token });
+  if (error) throw new Error(error.message);
+  const r = (data ?? {}) as Record<string, unknown>;
+  if (!r.found) return { found: false, items: [] };
+  const items = Array.isArray(r.items) ? (r.items as { id: string; quantity: number }[]) : [];
+  return { found: true, items };
+}
+
+export async function fetchGuestInvoice(orderNumber: string, phone: string, docType: "auto" | "invoice" | "quote" | "receipt" = "auto") {
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("get_guest_invoice", {
+    p_order_number: orderNumber,
+    p_phone: phone,
+    p_doc_type: docType,
+  });
+  if (error) throw new Error(error.message);
+  return data as import("./orderDoc").OrderDocument;
+}
+
+export async function unsubscribeNewsletter(token: string): Promise<boolean> {
+  if (!/^[0-9a-f-]{36}$/i.test(token)) return false;
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("unsubscribe_newsletter", { p_token: token });
+  if (error) throw new Error(error.message);
+  return Boolean((data as Record<string, unknown> | null)?.ok);
 }

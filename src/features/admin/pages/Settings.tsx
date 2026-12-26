@@ -61,6 +61,12 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
   const [defaultLang, setDefaultLang] = useState<"fr" | "en" | "ar">(settings.defaultLang);
   const [freeShippingThreshold, setFreeShippingThreshold] = useState(String(settings.freeShippingThreshold));
   const [pendingExpiry, setPendingExpiry] = useState(String(settings.pendingOrderExpiryHours || 48));
+  const [pickupEnabled, setPickupEnabled] = useState(settings.pickupEnabled);
+  const [pickupInstructions, setPickupInstructions] = useState(settings.pickupInstructions || "");
+  const [taxEnabled, setTaxEnabled] = useState(settings.taxEnabled);
+  const [taxRatePercent, setTaxRatePercent] = useState(String(settings.taxRatePercent || 19));
+  const [quoteValidityHours, setQuoteValidityHours] = useState(String(settings.quoteValidityHours || 48));
+  const [nisNumber, setNisNumber] = useState(settings.nisNumber || "");
   const [sweepBusy, setSweepBusy] = useState(false);
   const [sweepMsg, setSweepMsg] = useState("");
   const [codEnabled, setCodEnabled] = useState(settings.codEnabled);
@@ -119,6 +125,12 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
       defaultLang,
       freeShippingThreshold: threshold,
       pendingOrderExpiryHours: Math.max(1, Math.min(720, Math.round(Number(pendingExpiry) || 48))),
+      pickupEnabled,
+      pickupInstructions: pickupInstructions.trim(),
+      taxEnabled,
+      taxRatePercent: Math.min(100, Math.max(0, Number(taxRatePercent) || 0)),
+      quoteValidityHours: Math.max(1, Math.min(720, Math.round(Number(quoteValidityHours) || 48))),
+      nisNumber: nisNumber.trim(),
       codEnabled,
       cibEnabled,
       edahabiaEnabled,
@@ -233,6 +245,28 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
               </label>
               <label>
                 {t("Tax article (AI)")}<input value={aiNumber} onChange={(e) => setAiNumber(e.target.value)} dir="ltr" maxLength={40} placeholder="Article d’imposition" />
+              </label>
+            </div>
+            <div className="adm-form-row three">
+              <label>
+                {t("NIS (statistical number)")}<input value={nisNumber} onChange={(e) => setNisNumber(e.target.value)} dir="ltr" maxLength={40} />
+              </label>
+              <label className="adm-check-label">
+                <input type="checkbox" checked={taxEnabled} onChange={(e) => setTaxEnabled(e.target.checked)} /> {t("Show HT / TVA breakdown on invoices")}
+              </label>
+              <label>
+                {t("VAT rate (%)")}<input type="number" min="0" max="100" step="0.01" value={taxRatePercent} onChange={(e) => setTaxRatePercent(e.target.value)} disabled={!taxEnabled} />
+              </label>
+            </div>
+            <div className="adm-form-row three">
+              <label className="adm-check-label">
+                <input type="checkbox" checked={pickupEnabled} onChange={(e) => setPickupEnabled(e.target.checked)} /> {t("Enable in-store pickup (Click & Collect)")}
+              </label>
+              <label>
+                {t("Quote validity (hours)")}<input type="number" min="1" max="720" value={quoteValidityHours} onChange={(e) => setQuoteValidityHours(e.target.value)} />
+              </label>
+              <label>
+                {t("Pickup instructions")}<input value={pickupInstructions} onChange={(e) => setPickupInstructions(e.target.value)} maxLength={200} placeholder={t("Counter, floor, landmark…")} />
               </label>
             </div>
           </div>
