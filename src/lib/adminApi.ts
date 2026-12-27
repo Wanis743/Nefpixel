@@ -1,3 +1,4 @@
+import { normalizeLandingConfig, type LandingConfig } from "./landingConfig";
 import { fetchAllRows, requireSupabase, unwrap } from "./supabase";
 import { safeImageUrl } from "./security";
 import {
@@ -860,6 +861,27 @@ export async function saveSettings(input: SettingsInput): Promise<StoreSettings>
   const row = unwrap(res)[0];
   if (!row) throw new Error("Settings could not be saved.");
   return mapSettings(row);
+}
+
+export async function saveLandingConfig(config: LandingConfig): Promise<LandingConfig> {
+  const clean = normalizeLandingConfig(config);
+  const res = await requireSupabase()
+    .from("store_settings")
+    .update({ landing_config: clean })
+    .eq("id", 1)
+    .select("landing_config");
+  if (res.error) throw new Error(res.error.message);
+  const row = unwrap(res)[0];
+  if (!row) throw new Error("Landing page settings could not be saved.");
+  return normalizeLandingConfig(row.landing_config);
+}
+
+export async function setCategoryFeatured(id: string, featured: boolean): Promise<void> {
+  const res = await requireSupabase()
+    .from("categories")
+    .update({ is_featured: Boolean(featured) })
+    .eq("id", id);
+  if (res.error) throw new Error(res.error.message);
 }
 
 // ---------------------------------------------------------------------------

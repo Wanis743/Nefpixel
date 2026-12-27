@@ -45,11 +45,13 @@ export default function Home() {
     compare,
     recent,
     guides,
+    settings,
     categoryCount,
     brandCount,
   } = ctx;
   const [slide, setSlide] = useState(0);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const pageSize = settings?.landingConfig?.pageSize ?? PAGE_SIZE;
+  const [visibleCount, setVisibleCount] = useState(pageSize);
 
   useEffect(() => {
     if (slide >= slides.length) setSlide(0);
@@ -57,16 +59,21 @@ export default function Home() {
 
   // Reset the catalog page size whenever the active tab, filters or search change.
   useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [browseState]);
+    setVisibleCount(pageSize);
+  }, [browseState, pageSize]);
 
-  const tabs = [
+  const defaultTabs = [
     t("Notre sélection", "Featured", "اختياراتنا"),
     t("Meilleures ventes", "Bestsellers", "الأكثر مبيعا"),
     t("Nouveautés", "New arrivals", "وصل حديثا"),
     t("Promotions", "Deals", "العروض"),
     t("Tous les produits", "All products", "كل المنتجات"),
   ];
+  const landingTabs = settings?.landingConfig?.tabs;
+  const tabs = defaultTabs.map((def, i) => landingTabs?.[String(i)]?.label?.trim() || def);
+  const visibleTabIndices = [0, 1, 2, 3, 4].filter(
+    (i) => (landingTabs?.[String(i)]?.show ?? true) || i === browseState.group,
+  );
   const useCases = [
     ["Gaming", "Gaming", "الألعاب"],
     ["Création", "Creative work", "التصميم"],
@@ -157,7 +164,7 @@ export default function Home() {
 
   return (
     <main className="shell">
-      {activeSlide && hero && (
+      {settings?.landingConfig?.showHero !== false && activeSlide && hero && (
         <section className={`hero ${themeClass}`} aria-label={tabs[0]}>
           {slideImage ? (
             <img className="hero-bg" src={slideImage} alt="" fetchPriority="high" referrerPolicy="no-referrer" />
@@ -233,7 +240,7 @@ export default function Home() {
         </section>
       )}
 
-      {featuredCategories.length > 0 && (
+      {settings?.landingConfig?.showCategories !== false && featuredCategories.length > 0 && (
         <section className="category">
           <div className="spread heading">
             <h2>{t("Explorer par catégorie", "Explore by category", "تصفح حسب الفئة")}</h2>
@@ -286,14 +293,14 @@ export default function Home() {
         </div>
 
         <div className="row wrap catalog-tabs">
-          {tabs.map((label, index) => (
+          {visibleTabIndices.map((index) => (
             <button
               type="button"
               className={"chip " + (index === browseState.group ? "active" : "")}
-              key={label}
+              key={index}
               onClick={() => setBrowse((prev) => ({ ...EMPTY_BROWSE, group: index, filtersOpen: prev.filtersOpen }))}
             >
-              {label}
+              {tabs[index]}
             </button>
           ))}
         </div>
@@ -502,7 +509,7 @@ export default function Home() {
 
             {visibleCount < catalogItems.length && (
               <div className="more-row">
-                <button type="button" className="cta" onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}>
+                <button type="button" className="cta" onClick={() => setVisibleCount((n) => n + pageSize)}>
                   {t(
                     `Voir plus (${catalogItems.length - visibleCount})`,
                     `Show more (${catalogItems.length - visibleCount})`,
@@ -522,7 +529,7 @@ export default function Home() {
         )}
       </section>
 
-      {brands.length > 0 && (
+      {settings?.landingConfig?.showBrands !== false && brands.length > 0 && (
         <section>
           <h2>{t("Nos marques", "Shop by brand", "تسوق حسب العلامة")}</h2>
           <div className="brands">
@@ -535,7 +542,7 @@ export default function Home() {
         </section>
       )}
 
-      {recent.length > 0 && (
+      {settings?.landingConfig?.showRecent !== false && recent.length > 0 && (
         <section>
           <h2>{t("Consultés récemment", "Recently viewed", "شوهدت مؤخرا")}</h2>
           <div className="recents">
@@ -550,7 +557,17 @@ export default function Home() {
         </section>
       )}
 
-      <section className="guides">
+      {(settings?.landingConfig?.showGuides !== false || settings?.landingConfig?.showBuilderBanner !== false) && (
+      <section
+        className="guides"
+        style={{
+          gridTemplateColumns:
+            settings?.landingConfig?.showGuides !== false && settings?.landingConfig?.showBuilderBanner !== false
+              ? undefined
+              : "1fr",
+        }}
+      >
+        {settings?.landingConfig?.showGuides !== false && (
         <div>
           <h2>{t("Guides d’achat", "Buying guides", "أدلة الشراء")}</h2>
           {guides.map((guide) => (
@@ -566,6 +583,8 @@ export default function Home() {
             </details>
           ))}
         </div>
+        )}
+        {settings?.landingConfig?.showBuilderBanner !== false && (
         <div className="builder">
           <SlidersHorizontal />
           <h2>{t("Votre PC, pièce par pièce.", "Your PC, part by part.", "حاسوبك، قطعة بقطعة.")}</h2>
@@ -574,7 +593,9 @@ export default function Home() {
             <ArrowRight className="dir" />
           </button>
         </div>
+        )}
       </section>
+      )}
     </main>
   );
 }

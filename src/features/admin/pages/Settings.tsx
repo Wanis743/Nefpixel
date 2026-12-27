@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Save } from "lucide-react";
+import { ExternalLink, Save } from "lucide-react";
 import { fetchAdminSettings, runExpirySweep, saveSettings, type SettingsInput } from "../../../lib/adminApi";
 import { localized } from "../../../lib/format";
 import { errorMessage } from "../../../lib/supabase";
@@ -10,15 +11,40 @@ import { ErrorBlock, LoadingBlock, PageHeader } from "../ui";
 import { ImageUpload } from "../ImageUpload";
 import { completeLocalized, LocaleFields } from "../LocaleFields";
 import { adminLocale, t } from "../i18n";
+import Landing from "./Landing";
+
+type SettingsTab = "landing" | "store" | "legal" | "delivery";
 
 export default function Settings() {
   const settingsQuery = useQuery({ queryKey: ["admin", "settings"], queryFn: fetchAdminSettings });
+  const [tab, setTab] = useState<SettingsTab>("landing");
+
+  const tabs: { id: SettingsTab; label: string }[] = [
+    { id: "landing", label: t("Landing page & products") },
+    { id: "store", label: t("Store & contact") },
+    { id: "legal", label: t("Legal, invoices & tax") },
+    { id: "delivery", label: t("Delivery, pickup & payments") },
+  ];
 
   const header = (
-    <PageHeader
-      title={t("Settings")}
-      subtitle={t("Store identity, legal details, payments, shipping threshold and announcements — used across the storefront, legal pages and order communications.")}
-    />
+    <>
+      <PageHeader
+        title={t("Settings")}
+        subtitle={t("Choose which products and sections show on the landing page, or edit store contact details, legal invoicing, delivery and payment methods. To change your admin login password or 2FA, click your profile card at the bottom of the left menu.")}
+      />
+      <div className="row wrap" style={{ gap: 8, marginBottom: 18 }}>
+        {tabs.map((tb) => (
+          <button
+            key={tb.id}
+            type="button"
+            className={"adm-btn sm " + (tab === tb.id ? "primary" : "ghost")}
+            onClick={() => setTab(tb.id)}
+          >
+            {tb.label}
+          </button>
+        ))}
+      </div>
+    </>
   );
 
   if (settingsQuery.isLoading) {
@@ -41,12 +67,42 @@ export default function Settings() {
   return (
     <>
       {header}
-      <StoreSettingsForm key={settingsQuery.data.updatedAt} settings={settingsQuery.data} />
+      {tab === "landing" && (
+        <div className="adm-card adm-form-card" style={{ marginBottom: 16, borderLeft: "4px solid #ee2367" }}>
+          <div className="adm-card-head">
+            <div>
+              <h3>{t("Homepage & landing page control")}</h3>
+              <p>{t("This is where you decide which products show up on the landing page. Pick tabs, choose products by hand, reorder them, rename or hide tabs, and toggle homepage sections.")}</p>
+            </div>
+            <Link to="/admin/landing" className="adm-btn ghost sm">
+              {t("Open full Landing page")} <ExternalLink size={14} />
+            </Link>
+          </div>
+        </div>
+      )}
+      {/* Keep the store settings form mounted so switching tabs never loses unsaved input. */}
+      <div style={{ display: tab === "landing" ? "none" : "block" }}>
+        <StoreSettingsForm
+          key={settingsQuery.data.updatedAt}
+          settings={settingsQuery.data}
+          activeTab={tab === "landing" ? "store" : tab}
+          onTabChange={setTab}
+        />
+      </div>
+      {tab === "landing" && <Landing embedded />}
     </>
   );
 }
 
-function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
+function StoreSettingsForm({
+  settings,
+  activeTab,
+  onTabChange,
+}: {
+  settings: StoreSettings;
+  activeTab: Exclude<SettingsTab, "landing">;
+  onTabChange: (tab: SettingsTab) => void;
+}) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [storeName, setStoreName] = useState(settings.storeName);
@@ -102,13 +158,32 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
     e.preventDefault();
     setError("");
     const threshold = Number(freeShippingThreshold || 0);
-    if (storeName.trim().length < 2) return setError(t("Store name is required."));
-    if (tagline.en.trim().length < 2) return setError(t("English tagline is required."));
-    if (contactEmail.trim() && !EMAIL_RE.test(contactEmail.trim())) return setError(t("Enter a valid contact email."));
-    if (legalEmail.trim() && !EMAIL_RE.test(legalEmail.trim())) return setError(t("Enter a valid legal email."));
-    if (!/^[A-Za-z]{3}$/.test(currency.trim())) return setError(t("Currency must be a 3-letter code (e.g. DZD)."));
-    if (!Number.isFinite(threshold) || threshold < 0) return setError(t("Free shipping threshold must be zero or more."));
+    if (storeName.trim().length < 2) {
+      onTabChange("store");
+      return setError(t("Store name is required."));
+    }
+    if (tagline.en.trim().length < 2) {
+      onTabChange("store");
+      return setError(t("English tagline is required."));
+    }
+    if (contactEmail.trim() && !EMAIL_RE.test(contactEmail.trim())) {
+      onTabChange("store");
+      return setError(t("Enter a valid contact email."));
+    }
+    if (legalEmail.trim() && !EMAIL_RE.test(legalEmail.trim())) {
+      onTabChange("legal");
+      return setError(t("Enter a valid legal email."));
+    }
+    if (!/^[A-Za-z]{3}$/.test(currency.trim())) {
+      onTabChange("store");
+      return setError(t("Currency must be a 3-letter code (e.g. DZD)."));
+    }
+    if (!Number.isFinite(threshold) || threshold < 0) {
+      onTabChange("delivery");
+      return setError(t("Free shipping threshold must be zero or more."));
+    }
     if (!codEnabled && !cibEnabled && !edahabiaEnabled && !bankTransferEnabled) {
+      onTabChange("delivery");
       return setError(t("Enable at least one payment method so customers can check out."));
     }
     const cleanAnnouncement = completeLocalized(announcement, "");
@@ -152,235 +227,284 @@ function StoreSettingsForm({ settings }: { settings: StoreSettings }) {
   const previewAnnouncement = localized(announcement, "en");
 
   return (
-    <form className="adm-settings-grid" onSubmit={submit}>
-      <div className="adm-stack">
-        <section className="adm-card adm-form-card">
-          <div className="adm-card-head">
-            <div>
-              <h3>{t("Store identity")}</h3>
-              <p>{t("Drives the storefront header, footer, page titles, favicon and order communications.")}</p>
+    <form onSubmit={submit} noValidate className="adm-stack" style={{ maxWidth: 980 }}>
+      {activeTab === "store" && (
+        <>
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("Store identity")}</h3>
+                <p>{t("Public shop name, logo and slogan shown to shoppers on the storefront. This never changes your admin login username or password — for that, click your profile card at the bottom-left and choose Login & security.")}</p>
+              </div>
             </div>
-          </div>
-          <div className="adm-form">
-            <ImageUpload
-              value={logoUrl}
-              onChange={setLogoUrl}
-              folder="store"
-              shape="logo"
-              label={t("Store logo")}
-              hint={t("Shown in the header, footer, sign-in screen and admin. Leave empty to use the built-in wordmark.")}
-            />
-            <div className="adm-form-row">
+            <div className="adm-form">
+              <ImageUpload
+                value={logoUrl}
+                onChange={setLogoUrl}
+                folder="store"
+                shape="logo"
+                label={t("Store logo")}
+                hint={t("Shown in the header, footer, sign-in screen and admin. Leave empty to use the built-in wordmark.")}
+              />
+              <div className="adm-form-row">
+                <label>
+                  {t("Store name *")}<input value={storeName} onChange={(e) => setStoreName(e.target.value)} maxLength={60} />
+                </label>
+                <label>
+                  {t("Currency *")}<input value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} maxLength={3} dir="ltr" />
+                </label>
+              </div>
               <label>
-                {t("Store name *")}<input value={storeName} onChange={(e) => setStoreName(e.target.value)} required maxLength={60} />
+                {t("Default storefront language")}<select className="adm-select" value={defaultLang} onChange={(e) => setDefaultLang(e.target.value as "fr" | "en" | "ar")}>
+                  <option value="en">English</option>
+                  <option value="fr">Français</option>
+                  <option value="ar">العربية</option>
+                </select>
+                <small className="adm-hint">{t("Used for first-time visitors; shoppers can still switch language in the header.")}</small>
               </label>
-              <label>
-                {t("Currency *")}<input value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} maxLength={3} dir="ltr" required />
-              </label>
+              <LocaleFields label={t("Tagline")} value={tagline} onChange={setTagline} hint={t("Shown under your store name in the footer and preview. French and Arabic fall back to English when empty.")} />
             </div>
-            <label>
-              {t("Default storefront language")}<select className="adm-select" value={defaultLang} onChange={(e) => setDefaultLang(e.target.value as "fr" | "en" | "ar")}>
-                <option value="en">English</option>
-                <option value="fr">Français</option>
-                <option value="ar">العربية</option>
-              </select>
-              <small className="adm-hint">{t("Used for first-time visitors; shoppers can still switch language in the header.")}</small>
-            </label>
-            <LocaleFields label={t("Tagline")} value={tagline} onChange={setTagline} required hint={t("English is required; French and Arabic fall back to English when empty.")} />
-            <div className="adm-form-row">
-              <label>
-                {t("Contact email")}<input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} dir="ltr" placeholder="contact@nefpixel.dz" />
-              </label>
-              <label>
-                {t("Contact phone")}<input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} dir="ltr" placeholder="+213 …" />
-              </label>
-            </div>
-            <div className="adm-form-row three">
-              <label>
-                {t("WhatsApp number")}<input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} dir="ltr" placeholder="0550 12 34 56" />
-              </label>
-              <label>
-                {t("Instagram")}<input value={instagram} onChange={(e) => setInstagram(e.target.value)} dir="ltr" placeholder={t("@nefpixel.dz or URL")} />
-              </label>
-              <label>
-                {t("Facebook")}<input value={facebook} onChange={(e) => setFacebook(e.target.value)} dir="ltr" placeholder={t("page name or URL")} />
-              </label>
-            </div>
-          </div>
-        </section>
+          </section>
 
-        <section className="adm-card adm-form-card">
-          <div className="adm-card-head">
-            <div>
-              <h3>{t("Legal & company details")}</h3>
-              <p>{t("Shown in the legal information block on every legal page. Empty fields are hidden.")}</p>
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("Customer contact details")}</h3>
+                <p>{t("Used on the Contact page, footer, WhatsApp button and order messages.")}</p>
+              </div>
             </div>
-          </div>
-          <div className="adm-form">
-            <div className="adm-form-row">
-              <label>
-                {t("Legal name")}<input value={legalName} onChange={(e) => setLegalName(e.target.value)} maxLength={120} placeholder={t("Company or sole trader name")} />
-              </label>
+            <div className="adm-form">
+              <div className="adm-form-row">
+                <label>
+                  {t("Contact email")}<input type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} dir="ltr" placeholder="contact@nefpixel.dz" />
+                </label>
+                <label>
+                  {t("Contact phone")}<input value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} dir="ltr" placeholder="+213 …" />
+                </label>
+              </div>
+              <div className="adm-form-row three">
+                <label>
+                  {t("WhatsApp number")}<input value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} dir="ltr" placeholder="0550 12 34 56" />
+                </label>
+                <label>
+                  {t("Instagram")}<input value={instagram} onChange={(e) => setInstagram(e.target.value)} dir="ltr" placeholder={t("@nefpixel.dz or URL")} />
+                </label>
+                <label>
+                  {t("Facebook")}<input value={facebook} onChange={(e) => setFacebook(e.target.value)} dir="ltr" placeholder={t("page name or URL")} />
+                </label>
+              </div>
               <label>
                 {t("Support hours")}<input value={supportHours} onChange={(e) => setSupportHours(e.target.value)} maxLength={80} placeholder={t("Sun–Thu · 9:00–18:00")} />
+                <small className="adm-hint">{t("Shown on the Contact page and in-store pickup information.")}</small>
               </label>
             </div>
-            <div className="adm-form-row">
-              <label>
-                {t("Legal email")}<input type="email" value={legalEmail} onChange={(e) => setLegalEmail(e.target.value)} dir="ltr" placeholder="legal@nefpixel.dz" />
-              </label>
-              <label>
-                {t("Legal phone")}<input value={legalPhone} onChange={(e) => setLegalPhone(e.target.value)} dir="ltr" placeholder="+213 …" />
-              </label>
+          </section>
+
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("Announcement bar")}</h3>
+                <p>{t("Displayed above the storefront header when active.")}</p>
+              </div>
             </div>
-            <label>
-              {t("Business address")}<input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder={t("Street, city, wilaya")} />
-            </label>
-            <div className="adm-form-row three">
-              <label>
-                {t("RC number")}<input value={rcNumber} onChange={(e) => setRcNumber(e.target.value)} dir="ltr" maxLength={40} placeholder="Registre de commerce" />
-              </label>
-              <label>
-                {t("NIF")}<input value={nifNumber} onChange={(e) => setNifNumber(e.target.value)} dir="ltr" maxLength={40} placeholder="Numéro d’identification fiscale" />
-              </label>
-              <label>
-                {t("Tax article (AI)")}<input value={aiNumber} onChange={(e) => setAiNumber(e.target.value)} dir="ltr" maxLength={40} placeholder="Article d’imposition" />
-              </label>
+            <div className="adm-form">
+              <LocaleFields label={t("Announcement text")} value={announcement} onChange={setAnnouncement} multiline />
+              <label className="adm-check-row">
+                <input type="checkbox" checked={announcementActive} onChange={() => setAnnouncementActive((v) => !v)} /> {t("Show announcement bar on the storefront")}</label>
             </div>
-            <div className="adm-form-row three">
-              <label>
-                {t("NIS (statistical number)")}<input value={nisNumber} onChange={(e) => setNisNumber(e.target.value)} dir="ltr" maxLength={40} />
-              </label>
-              <label className="adm-check-label">
+          </section>
+        </>
+      )}
+
+      {activeTab === "legal" && (
+        <>
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("Legal & company details")}</h3>
+                <p>{t("Printed on invoices, quotes and payment receipts, and shown on your legal pages and store pickup info. Empty fields are hidden.")}</p>
+              </div>
+            </div>
+            <div className="adm-form">
+              <div className="adm-form-row">
+                <label>
+                  {t("Legal name")}<input value={legalName} onChange={(e) => setLegalName(e.target.value)} maxLength={120} placeholder={t("Company or sole trader name")} />
+                </label>
+                <label>
+                  {t("Business address")}<input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder={t("Street, city, wilaya")} />
+                </label>
+              </div>
+              <div className="adm-form-row">
+                <label>
+                  {t("Legal email")}<input type="email" value={legalEmail} onChange={(e) => setLegalEmail(e.target.value)} dir="ltr" placeholder="legal@nefpixel.dz" />
+                </label>
+                <label>
+                  {t("Legal phone")}<input value={legalPhone} onChange={(e) => setLegalPhone(e.target.value)} dir="ltr" placeholder="+213 …" />
+                </label>
+              </div>
+              <div className="adm-form-row">
+                <label>
+                  {t("RC number")}<input value={rcNumber} onChange={(e) => setRcNumber(e.target.value)} dir="ltr" maxLength={40} placeholder="Registre de commerce" />
+                </label>
+                <label>
+                  {t("NIF")}<input value={nifNumber} onChange={(e) => setNifNumber(e.target.value)} dir="ltr" maxLength={40} placeholder="Numéro d’identification fiscale" />
+                </label>
+              </div>
+              <div className="adm-form-row">
+                <label>
+                  {t("Tax article (AI)")}<input value={aiNumber} onChange={(e) => setAiNumber(e.target.value)} dir="ltr" maxLength={40} placeholder="Article d’imposition" />
+                </label>
+                <label>
+                  {t("NIS (statistical number)")}<input value={nisNumber} onChange={(e) => setNisNumber(e.target.value)} dir="ltr" maxLength={40} />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("Invoices, quotes & TVA")}</h3>
+                <p>{t("Controls the HT / TVA / TTC breakdown and quote validity on printed documents. Sequential FA invoice numbers are always assigned automatically when an order is confirmed.")}</p>
+              </div>
+            </div>
+            <div className="adm-form">
+              <label className="adm-check-row">
                 <input type="checkbox" checked={taxEnabled} onChange={(e) => setTaxEnabled(e.target.checked)} /> {t("Show HT / TVA breakdown on invoices")}
               </label>
-              <label>
-                {t("VAT rate (%)")}<input type="number" min="0" max="100" step="0.01" value={taxRatePercent} onChange={(e) => setTaxRatePercent(e.target.value)} disabled={!taxEnabled} />
-              </label>
+              <small className="adm-hint">{t("Leave this off if you invoice without VAT (franchise / non-TVA). Turn it on only if your tax regime charges TVA.")}</small>
+              <div className="adm-form-row">
+                <label>
+                  {t("VAT rate (%)")}<input type="number" min="0" max="100" step="0.01" value={taxRatePercent} onChange={(e) => setTaxRatePercent(e.target.value)} disabled={!taxEnabled} />
+                </label>
+                <label>
+                  {t("Quote validity (hours)")}<input type="number" min="1" max="720" value={quoteValidityHours} onChange={(e) => setQuoteValidityHours(e.target.value)} />
+                  <small className="adm-hint">{t("How long a printed Devis price quote stays valid (hardware prices change quickly). Default 48h.")}</small>
+                </label>
+              </div>
             </div>
-            <div className="adm-form-row three">
-              <label className="adm-check-label">
+          </section>
+        </>
+      )}
+
+      {activeTab === "delivery" && (
+        <>
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("Shipping")}</h3>
+                <p>{t("Free delivery threshold and automatic release of unpaid reservations. Per-wilaya fees are managed on the Delivery page.")}</p>
+              </div>
+            </div>
+            <div className="adm-form">
+              <label>
+                {t("Free shipping threshold (DA)")}<input type="number" min="0" step="1" value={freeShippingThreshold} onChange={(e) => setFreeShippingThreshold(e.target.value)} />
+                <small className="adm-hint">{t("Set to 0 to disable free shipping.")}</small>
+              </label>
+              <label>
+                {t("Auto-release pending reservations after (hours)")}
+                <input type="number" min="1" max="720" step="1" value={pendingExpiry} onChange={(e) => setPendingExpiry(e.target.value)} />
+                <small className="adm-hint">{t("Unconfirmed unpaid pending orders older than this window are cancelled automatically (stock released) — also runs automatically when new orders arrive.")}</small>
+              </label>
+              <div>
+                <button
+                  type="button"
+                  className="adm-btn ghost sm"
+                  disabled={sweepBusy}
+                  onClick={async () => {
+                    setSweepBusy(true);
+                    setSweepMsg("");
+                    try {
+                      const n = await runExpirySweep();
+                      setSweepMsg(t("{n} stale pending order(s) released.", { n }));
+                    } catch (e) {
+                      setSweepMsg(errorMessage(e));
+                    } finally {
+                      setSweepBusy(false);
+                    }
+                  }}
+                >
+                  {sweepBusy ? t("Running…") : t("Run expiry sweep now")}
+                </button>
+                {sweepMsg && <p className="adm-hint">{sweepMsg}</p>}
+              </div>
+            </div>
+          </section>
+
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("In-store pickup (Click & Collect)")}</h3>
+                <p>{t("Lets customers choose free store pickup at checkout instead of paying for delivery.")}</p>
+              </div>
+            </div>
+            <div className="adm-form">
+              <label className="adm-check-row">
                 <input type="checkbox" checked={pickupEnabled} onChange={(e) => setPickupEnabled(e.target.checked)} /> {t("Enable in-store pickup (Click & Collect)")}
               </label>
               <label>
-                {t("Quote validity (hours)")}<input type="number" min="1" max="720" value={quoteValidityHours} onChange={(e) => setQuoteValidityHours(e.target.value)} />
-              </label>
-              <label>
                 {t("Pickup instructions")}<input value={pickupInstructions} onChange={(e) => setPickupInstructions(e.target.value)} maxLength={200} placeholder={t("Counter, floor, landmark…")} />
+                <small className="adm-hint">{t("Store address comes from Business address (Legal tab) and opening times from Support hours (Store & contact tab).")}</small>
               </label>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <section className="adm-card adm-form-card">
-          <div className="adm-card-head">
-            <div>
-              <h3>{t("Announcement bar")}</h3>
-              <p>{t("Displayed above the storefront header when active.")}</p>
+          <section className="adm-card adm-form-card">
+            <div className="adm-card-head">
+              <div>
+                <h3>{t("Payment methods")}</h3>
+                <p>{t("Only enabled methods are offered at checkout.")}</p>
+              </div>
             </div>
-          </div>
-          <div className="adm-form">
-            <LocaleFields label={t("Announcement text")} value={announcement} onChange={setAnnouncement} multiline />
-            <label className="adm-check-row">
-              <input type="checkbox" checked={announcementActive} onChange={() => setAnnouncementActive((v) => !v)} /> {t("Show announcement bar on the storefront")}</label>
-          </div>
-        </section>
-      </div>
-
-      <div className="adm-stack">
-        <section className="adm-card adm-form-card">
-          <div className="adm-card-head">
-            <div>
-              <h3>{t("Shipping")}</h3>
-              <p>{t("Free delivery threshold applies to the bag subtotal before discounts.")}</p>
+            <div className="adm-toggle-list">
+              {[
+                ["cod", t("Cash on delivery"), t("Customer pays the courier on delivery."), codEnabled, setCodEnabled],
+                ["cib", "CIB", t("Card payment — confirm with the customer after ordering."), cibEnabled, setCibEnabled],
+                ["edahabia", t("Edahabia"), t("Algérie Poste card — confirm after ordering."), edahabiaEnabled, setEdahabiaEnabled],
+                ["bank_transfer", t("Bank transfer"), t("Share bank details with the customer after ordering."), bankTransferEnabled, setBankTransferEnabled],
+              ].map(([key, label, help, value, setter]) => (
+                <label key={String(key)} className="adm-toggle-row">
+                  <div>
+                    <b>{String(label)}</b>
+                    <small>{String(help)}</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    className="adm-switch"
+                    checked={Boolean(value)}
+                    onChange={() => (setter as (value: boolean) => void)(!value)}
+                  />
+                </label>
+              ))}
             </div>
-          </div>
-          <div className="adm-form">
-            <label>
-              {t("Free shipping threshold (DA)")}<input type="number" min="0" step="1" value={freeShippingThreshold} onChange={(e) => setFreeShippingThreshold(e.target.value)} />
-            </label>
-            <p className="adm-hint">{t("Set to 0 to disable free shipping. Per-wilaya fees are managed on the Delivery page.")}</p>
-            <label>
-              {t("Auto-release pending reservations after (hours)")}
-              <input type="number" min="1" max="720" step="1" value={pendingExpiry} onChange={(e) => setPendingExpiry(e.target.value)} />
-            </label>
-            <p className="adm-hint">{t("Unconfirmed unpaid pending orders older than this window are cancelled automatically (stock released) — also runs automatically when new orders arrive.")}</p>
-            <button
-              type="button"
-              className="adm-btn ghost sm"
-              disabled={sweepBusy}
-              onClick={async () => {
-                setSweepBusy(true);
-                setSweepMsg("");
-                try {
-                  const n = await runExpirySweep();
-                  setSweepMsg(t("{n} stale pending order(s) released.", { n }));
-                } catch (e) {
-                  setSweepMsg(errorMessage(e));
-                } finally {
-                  setSweepBusy(false);
-                }
-              }}
-            >
-              {sweepBusy ? t("Running…") : t("Run expiry sweep now")}
-            </button>
-            {sweepMsg && <p className="adm-hint">{sweepMsg}</p>}
-          </div>
-        </section>
+            <p className="adm-hint">{t("No payment gateway is connected. Online methods create an unpaid order and your team confirms payment manually.")}</p>
+          </section>
+        </>
+      )}
 
-        <section className="adm-card adm-form-card">
-          <div className="adm-card-head">
-            <div>
-              <h3>{t("Payment methods")}</h3>
-              <p>{t("Only enabled methods are offered at checkout.")}</p>
-            </div>
+      <section className="adm-card adm-form-card adm-preview-card">
+        <div className="adm-card-head">
+          <div>
+            <h3>{t("Storefront preview")}</h3>
+            <p>{t("Quick look at how your brand reads on the storefront.")}</p>
           </div>
-          <div className="adm-toggle-list">
-            {[
-              ["cod", t("Cash on delivery"), t("Customer pays the courier on delivery."), codEnabled, setCodEnabled],
-              ["cib", "CIB", t("Card payment — confirm with the customer after ordering."), cibEnabled, setCibEnabled],
-              ["edahabia", t("Edahabia"), t("Algérie Poste card — confirm after ordering."), edahabiaEnabled, setEdahabiaEnabled],
-              ["bank_transfer", t("Bank transfer"), t("Share bank details with the customer after ordering."), bankTransferEnabled, setBankTransferEnabled],
-            ].map(([key, label, help, value, setter]) => (
-              <label key={String(key)} className="adm-toggle-row">
-                <div>
-                  <b>{String(label)}</b>
-                  <small>{String(help)}</small>
-                </div>
-                <input
-                  type="checkbox"
-                  className="adm-switch"
-                  checked={Boolean(value)}
-                  onChange={() => (setter as (value: boolean) => void)(!value)}
-                />
-              </label>
-            ))}
-          </div>
-          <p className="adm-hint">{t("No payment gateway is connected. Online methods create an unpaid order and your team confirms payment manually.")}</p>
-        </section>
+        </div>
+        <div className="adm-announce-preview">{announcementActive && previewAnnouncement ? previewAnnouncement : t("Announcement bar hidden")}</div>
+        <div className="adm-brand-preview">
+          <small>{storeName || t("Store name")}</small>
+          <b>{previewTagline}</b>
+          <span>
+            {currency} · {thresholdLabel(freeShippingThreshold)} · {defaultLang.toUpperCase()}
+          </span>
+        </div>
+      </section>
 
-        <section className="adm-card adm-form-card adm-preview-card">
-          <div className="adm-card-head">
-            <div>
-              <h3>{t("Storefront preview")}</h3>
-              <p>{t("Quick look at how your brand reads on the storefront.")}</p>
-            </div>
-          </div>
-          <div className="adm-announce-preview">{announcementActive && previewAnnouncement ? previewAnnouncement : t("Announcement bar hidden")}</div>
-          <div className="adm-brand-preview">
-            <small>{storeName || t("Store name")}</small>
-            <b>{previewTagline}</b>
-            <span>
-              {currency} · {thresholdLabel(freeShippingThreshold)} · {defaultLang.toUpperCase()}
-            </span>
-          </div>
-        </section>
-
-        {error && (
-          <p className="adm-form-error" role="alert">
-            {error}
-          </p>
-        )}
+      {error && (
+        <p className="adm-form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div>
         <button type="submit" className="adm-btn primary lg" disabled={mutation.isPending}>
           <Save /> {mutation.isPending ? t("Saving…") : t("Save store settings")}
         </button>

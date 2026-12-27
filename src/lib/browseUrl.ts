@@ -16,9 +16,9 @@ function nonNegDecimal(value: string | null): string {
 }
 
 /** Maps in-memory catalog filters to clean URL query parameters (omitting defaults). */
-export function browseToSearchParams(browse: BrowseState, categories: Category[]): URLSearchParams {
+export function browseToSearchParams(browse: BrowseState, categories: Category[], defaultGroup = 0): URLSearchParams {
   const params = new URLSearchParams();
-  if (browse.group !== 0 && browse.group >= 0 && browse.group <= GROUP_MAX) params.set("g", String(browse.group));
+  if (browse.group !== defaultGroup && browse.group >= 0 && browse.group <= GROUP_MAX) params.set("g", String(browse.group));
 
   const slugs = browse.cats
     .map((id) => categories.find((c) => c.id === id)?.slug)
@@ -48,6 +48,7 @@ export function searchParamsToBrowse(
   categories: Category[],
   brands: Brand[],
   base: BrowseState,
+  defaultGroup = 0,
 ): BrowseState {
   const group = intInRange(params.get("g"), 0, GROUP_MAX);
   const sort = intInRange(params.get("sort"), 0, SORT_MAX);
@@ -74,7 +75,7 @@ export function searchParamsToBrowse(
 
   return {
     ...base,
-    group: group !== null ? group : base.group,
+    group: group !== null ? group : defaultGroup,
     cats: catIds,
     brand,
     search: q,

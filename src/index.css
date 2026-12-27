@@ -109,8 +109,8 @@ select {
 .actions,
 .location,
 .language,
-nav,
-nav button,
+nav:not([class^="adm-"]),
+nav:not([class^="adm-"]) button,
 .price,
 .specs,
 .specs span,
@@ -151,7 +151,7 @@ nav button,
   white-space: nowrap;
 }
 .link:hover,
-nav button:hover,
+nav:not([class^="adm-"]) button:hover,
 .menu button:hover,
 .actions button:hover,
 .location:hover,
@@ -303,7 +303,7 @@ kbd {
   min-width: 17px;
   box-shadow: 0 0 0 2px white;
 }
-nav {
+nav:not([class^="adm-"]) {
   height: 56px;
   border-top: 1px solid #eeeef1;
   gap: clamp(20px, 2.75vw, 58px);
@@ -312,21 +312,21 @@ nav {
   font-weight: 560;
   white-space: nowrap;
 }
-nav button,
+nav:not([class^="adm-"]) button,
 .menu button {
   gap: 8px;
   height: 100%;
 }
-nav button:first-child {
+nav:not([class^="adm-"]) button:first-child {
   font-weight: 670;
   gap: 11px;
 }
-nav button svg:not(:first-child),
+nav:not([class^="adm-"]) button svg:not(:first-child),
 .menu button svg:not(:first-child) {
   width: 15px;
   height: 15px;
 }
-nav em {
+nav:not([class^="adm-"]) em {
   background: #dedee2;
   width: 1px;
   height: 20px;
@@ -1021,7 +1021,7 @@ html[dir="rtl"] .detail .product-img > img:not(.photo) {
   .actions {
     margin: 0;
   }
-  nav {
+  nav:not([class^="adm-"]) {
     gap: 2.2vw;
     justify-content: space-between;
   }
@@ -1054,7 +1054,7 @@ html[dir="rtl"] .detail .product-img > img:not(.photo) {
     display: inline-flex;
   }
   .desktop,
-  nav,
+  nav:not([class^="adm-"]),
   .region,
   kbd {
     display: none;

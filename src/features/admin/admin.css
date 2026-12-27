@@ -3836,3 +3836,48 @@ html[lang="ar"] .adm-lang-switch button {
   background: #ecfdf3;
   color: #027a48;
 }
+
+/* Sidebar layout hardening: keep header & footer pinned, scroll only the nav area,
+   and prevent storefront styles from sizing/aligning admin nav links. */
+.adm-shell .adm-sidebar {
+  overflow: hidden;
+}
+.adm-shell .adm-sidebar-head,
+.adm-shell .adm-sidebar-foot {
+  flex: none;
+}
+.adm-shell .adm-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 18px;
+  white-space: normal;
+  border-top: 0;
+  position: static;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 2px 10px 0;
+  margin: 0;
+  scrollbar-width: thin;
+}
+[dir="rtl"] .adm-shell .adm-nav {
+  padding: 0 0 10px 2px;
+}
+.adm-shell .adm-nav-section {
+  flex: none;
+}
+.adm-shell .adm-nav-link {
+  width: 100%;
+  justify-content: flex-start;
+  white-space: normal;
+}
+.adm-shell .adm-sidebar-foot {
+  background: #fff;
+  position: relative;
+  z-index: 2;
+  margin-top: 8px;
+}

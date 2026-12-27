@@ -43,6 +43,7 @@ const Settings = lazy(() => import("./features/admin/pages/Settings"));
 const Suppliers = lazy(() => import("./features/admin/pages/Suppliers"));
 const Activity = lazy(() => import("./features/admin/pages/Activity"));
 const Finance = lazy(() => import("./features/admin/pages/Finance"));
+const Landing = lazy(() => import("./features/admin/pages/Landing"));
 const Staff = lazy(() => import("./features/admin/pages/Staff"));
 
 const queryClient = new QueryClient({
@@ -190,6 +191,14 @@ export default function App() {
                     element={
                       <RoleGate min="manager">
                         <Delivery />
+                      </RoleGate>
+                    }
+                  />
+                  <Route
+                    path="landing"
+                    element={
+                      <RoleGate min="manager">
+                        <Landing />
                       </RoleGate>
                     }
                   />

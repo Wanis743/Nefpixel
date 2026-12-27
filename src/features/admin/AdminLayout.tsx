@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { NavLink, Outlet, useLocation, useNavigate, Link } from "react-router-dom";
 import {
+  LayoutTemplate,
   Wallet,
   Boxes,
   ExternalLink,
@@ -19,7 +20,6 @@ import {
   Tag,
   Truck,
   UserCog,
-  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -63,7 +63,8 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
       { to: "/admin/finance", label: "Finance & COD", icon: Wallet, min: "manager" },
       { to: "/admin/promotions", label: "Promotions", icon: Tag, min: "manager" },
       { to: "/admin/delivery", label: "Delivery", icon: Truck, min: "manager" },
-      { to: "/admin/content", label: "Storefront", icon: PanelTop, min: "manager" },
+      { to: "/admin/landing", label: "Landing page", icon: LayoutTemplate, min: "manager" },
+      { to: "/admin/content", label: "Storefront content", icon: PanelTop, min: "manager" },
     ],
   },
   {
@@ -170,8 +171,8 @@ export default function AdminLayout() {
               type="button"
               className="adm-user-open"
               onClick={() => setAccountOpen(true)}
-              title={t("Account settings")}
-              aria-label={t("Account settings")}
+              title={t("Login & security")}
+              aria-label={t("Login & security")}
             >
               <span className="adm-avatar">{initials(profile?.fullName || profile?.email || "NP")}</span>
               <span className="adm-user-meta">
@@ -200,10 +201,9 @@ export default function AdminLayout() {
           <div className="adm-topbar-right">
             <span className="adm-date">{today}</span>
             <AdminLanguageSelect />
-            <button type="button" className="adm-btn ghost sm" onClick={() => setAccountOpen(true)}>
-              <UserRound /> {t("Account")}</button>
+
             <Link to="/" className="adm-btn ghost sm">
-              <ExternalLink /> {t("Storefront")}</Link>
+              <ExternalLink /> {t("View storefront")}</Link>
           </div>
         </header>
         <main className="adm-content">
@@ -386,12 +386,13 @@ function AccountDrawer({
   }
 
   return (
-    <Drawer open={open} onClose={onClose} title={t("Account")} subtitle={profile?.email ?? undefined}>
+    <Drawer open={open} onClose={onClose} title={t("Login & security")} subtitle={profile?.email ?? undefined}>
       <div className="adm-detail">
         <div className="adm-detail-badges">
           <Badge tone={profile?.role === "owner" ? "pink" : "neutral"}>{ROLE_LABEL[profile?.role ?? "support"]}</Badge>
-          <span className="adm-muted">{profile?.fullName || t("Staff member")}</span>
+          <span className="adm-muted">{t("Display name:")} {profile?.fullName || t("Staff member")}</span>
         </div>
+        <p className="adm-hint">{t("This panel only changes your staff login password and two-step verification. Store settings and homepage product choices are under Settings and Landing page.")}</p>
 
         <section className="adm-panel">
           <h4>{t("Change password")}</h4>

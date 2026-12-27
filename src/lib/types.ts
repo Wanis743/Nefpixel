@@ -1,3 +1,4 @@
+import type { LandingConfig } from "./landingConfig";
 export type Lang = "fr" | "en" | "ar";
 export type Localized = Record<Lang, string>;
 
@@ -172,6 +173,7 @@ export interface StoreSettings {
   taxRatePercent: number;
   quoteValidityHours: number;
   nisNumber: string;
+  landingConfig: LandingConfig;
   updatedAt: string;
 }
 

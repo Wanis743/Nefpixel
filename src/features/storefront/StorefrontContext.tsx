@@ -18,6 +18,7 @@ import { errorMessage } from "../../lib/supabase";
 import type { Brand, BuyingGuide, Category, City, HeroSlide, Lang, LegalPageLink, Product, PromoValidation, Review, StoreSettings, Wilaya } from "../../lib/types";
 import { useToast } from "../../components/Toast";
 import StorefrontSkeleton from "./StorefrontSkeleton";
+import { DEFAULT_LANDING_CONFIG } from "../../lib/landingConfig";
 
 export type PanelName =
   | ""
@@ -237,6 +238,8 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     [langKey],
   );
   const settings = data?.settings;
+  const landingConfig = settings?.landingConfig ?? DEFAULT_LANDING_CONFIG;
+  const defaultGroup = landingConfig.tabs[String(landingConfig.defaultTab)]?.show !== false ? landingConfig.defaultTab : 4;
   const money = useCallback(
     (n: number) => {
       const value = Number.isFinite(n) ? n : 0;
@@ -650,9 +653,13 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const browse = useCallback(
     (opts: { group?: number; cats?: string[]; search?: string; brand?: string } = {}) => {
       const nextSearch = opts.search ?? "";
+      let nextGroup = opts.group ?? 4;
+      if (opts.group !== undefined && nextGroup !== 4 && landingConfig.tabs[String(nextGroup)]?.show === false) {
+        nextGroup = landingConfig.defaultTab;
+      }
       const nextBrowse: BrowseState = {
         ...EMPTY_BROWSE,
-        group: opts.group ?? 4,
+        group: nextGroup,
         cats: opts.cats ?? [],
         brand: opts.brand ?? "",
         search: nextSearch,
@@ -661,13 +668,13 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       setQueryText(nextSearch);
       setPanel("");
       if (pathname !== "/") {
-        const sp = browseToSearchParams(nextBrowse, categories);
+        const sp = browseToSearchParams(nextBrowse, categories, defaultGroup);
         navigate({ pathname: "/", search: sp.toString() ? `?${sp.toString()}` : "" });
       } else {
         scrollToCatalog();
       }
     },
-    [scrollToCatalog, pathname, navigate, categories],
+    [scrollToCatalog, pathname, navigate, categories, landingConfig, defaultGroup],
   );
 
   const browseRef = useRef(browseState);
@@ -678,13 +685,16 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (pathname !== "/" || !data) return;
     const params = new URLSearchParams(location.search);
-    const next = searchParamsToBrowse(params, categories, brands, browseRef.current);
+    const next = searchParamsToBrowse(params, categories, brands, browseRef.current, defaultGroup);
+    if (next.group !== 4 && landingConfig.tabs[String(next.group)]?.show === false) {
+      next.group = defaultGroup;
+    }
     if (!sameFilters(next, browseRef.current)) {
       skipNextUrlWriteRef.current = true;
       setBrowseState((prev) => ({ ...prev, ...next }));
       setQueryText((prev) => (prev !== next.search ? next.search : prev));
     }
-  }, [location.search, pathname, categories, brands, data]);
+  }, [location.search, pathname, categories, brands, data, landingConfig, defaultGroup]);
 
   // Filters -> URL (replace so slider/typing never floods browser history).
   useEffect(() => {
@@ -693,13 +703,13 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       skipNextUrlWriteRef.current = false;
       return;
     }
-    const params = browseToSearchParams(browseState, categories);
+    const params = browseToSearchParams(browseState, categories, defaultGroup);
     const nextStr = params.toString();
     const curStr = new URLSearchParams(location.search).toString();
     if (nextStr !== curStr) {
       setSearchParams(params, { replace: true, preventScrollReset: true });
     }
-  }, [browseState, categories, pathname, location.search, data, setSearchParams]);
+  }, [browseState, categories, pathname, location.search, data, setSearchParams, defaultGroup]);
 
   const match = useCallback(
     (product: Product, term: string) => {
@@ -740,23 +750,29 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       return ra - rb || a.sortOrder - b.sortOrder;
     };
     let list: Product[];
-    switch (browseState.group) {
-      case 0:
-        list = products.filter((p) => p.isFeatured).sort(byBest);
-        break;
-      case 1:
-        list = [...products].sort(byBest);
-        break;
-      case 2:
-        list = products.filter((p) => p.isNew).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.sortOrder - b.sortOrder);
-        break;
-      case 3:
-        list = products
-          .filter((p) => p.compareAtPrice !== null && p.compareAtPrice > p.price)
-          .sort((a, b) => (b.compareAtPrice! - b.price) / b.compareAtPrice! - (a.compareAtPrice! - a.price) / a.compareAtPrice!);
-        break;
-      default:
-        list = [...products].sort((a, b) => a.sortOrder - b.sortOrder);
+    const tabCfg = landingConfig.tabs[String(browseState.group)];
+    if (browseState.group < 4 && tabCfg?.mode === "manual" && tabCfg.manualIds.length > 0) {
+      const byId = new Map(products.map((p) => [p.id, p]));
+      list = tabCfg.manualIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
+    } else {
+      switch (browseState.group) {
+        case 0:
+          list = products.filter((p) => p.isFeatured).sort(byBest);
+          break;
+        case 1:
+          list = [...products].sort(byBest);
+          break;
+        case 2:
+          list = products.filter((p) => p.isNew).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.sortOrder - b.sortOrder);
+          break;
+        case 3:
+          list = products
+            .filter((p) => p.compareAtPrice !== null && p.compareAtPrice > p.price)
+            .sort((a, b) => (b.compareAtPrice! - b.price) / b.compareAtPrice! - (a.compareAtPrice! - a.price) / a.compareAtPrice!);
+          break;
+        default:
+          list = [...products].sort((a, b) => a.sortOrder - b.sortOrder);
+      }
     }
     const min = Number(browseState.priceMin);
     const max = Number(browseState.priceMax);
@@ -800,7 +816,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
         break;
     }
     return list;
-  }, [products, data?.bestsellerIds, browseState, brandById, match, reviewsByProduct]);
+  }, [products, data?.bestsellerIds, browseState, brandById, match, reviewsByProduct, landingConfig]);
 
   const openTrack = useCallback(() => {
     setPanel("");

@@ -1,3 +1,4 @@
+import { normalizeLandingConfig } from "./landingConfig";
 import type {
   Brand,
   BuyingGuide,
@@ -190,6 +191,7 @@ export const mapSettings = (r: Row): StoreSettings => ({
   taxRatePercent: num(r.tax_rate_percent, 19),
   quoteValidityHours: num(r.quote_validity_hours, 48),
   nisNumber: r.nis_number ?? "",
+  landingConfig: normalizeLandingConfig(r.landing_config),
   updatedAt: iso(r.updated_at),
 });
 
