@@ -22,6 +22,9 @@ import { formatDate, formatDateTime, localized } from "../../lib/format";
 import { normalizeAlgerianPhone, safeImageUrl, safeMailto, safeTelHref, safeWhatsAppUrl } from "../../lib/security";
 import type { OrderStatus, TrackedOrder } from "../../lib/types";
 import { useToast } from "../../components/Toast";
+import { applySeoHead } from "../../lib/seoHead";
+import type { OrderDocument } from "../../lib/orderDoc";
+import type { SerialWarrantyResult } from "../../lib/types";
 
 const LAST_ORDER_KEY = "np-last-order";
 const ORDER_NUMBER_RE = /^NP-[0-9]{4}-[A-Z0-9]{5,10}$/;
@@ -78,8 +81,13 @@ export default function TrackPage() {
   const notFound = query.isSuccess && tracked === null;
 
   useEffect(() => {
-    document.title = `${t("Suivre ma commande", "Track your order", "تتبع طلبك")} · ${settings.storeName}`;
-  }, [t, settings.storeName]);
+    applySeoHead({
+      title: `${t("Suivre ma commande", "Track your order", "تتبع طلبك")} · ${settings.storeName}`,
+      description: t("Suivez votre commande NEFPIXEL, vérifiez la garantie de votre matériel et téléchargez vos factures et avoirs.", "Track your NEFPIXEL order, check hardware warranty by serial number and download your invoices and credit notes.", "تتبع طلبك من NEFPIXEL وتحقق من ضمان قطع الحاسوب برقمها التسلسلي وحمّل فواتيرك وإشعاراتك الدائنة."),
+      canonicalPath: "/track",
+      lang: langKey,
+    });
+  }, [t, settings.storeName, langKey]);
 
   // Sync the URL so a tracking view can be shared or refreshed.
   useEffect(() => {
@@ -278,6 +286,7 @@ export default function TrackPage() {
         {t("Retour à la boutique", "Back to the store", "العودة إلى المتجر")}
         <ArrowRight className="dir" />
       </Link>
+          <WarrantyLookupBox />
     </main>
   );
 }
@@ -325,6 +334,8 @@ function TrackResult({
     enabled: Boolean(customerPhone),
     retry: false,
   });
+  const [creditNotes, setCreditNotes] = useState<OrderDocument[] | null>(null);
+  const [cnBusy, setCnBusy] = useState(false);
   const itemOptions = tracked.items.filter((i) => typeof i.id === "number");
   const hasPreorder = tracked.items.some((i) => Boolean(i.is_preorder));
 
@@ -343,6 +354,23 @@ function TrackResult({
       setDocBusy("");
     }
   }
+  async function handleCreditNotes() {
+    if (cnBusy) return;
+    setCnBusy(true);
+    try {
+      const { fetchGuestCreditNotes } = await import("../../lib/storefrontApi");
+      const docs = await fetchGuestCreditNotes(tracked.orderNumber, customerPhone);
+      setCreditNotes(docs);
+      if (!docs.length) {
+        toast.push(t("Aucun avoir (remboursement) émis sur cette commande.", "No credit note (refund) issued on this order.", "لا يوجد إشعار دائن (استرجاع) على هذا الطلب."));
+      }
+    } catch (err) {
+      toast.push(errorMessage(err), "error");
+    } finally {
+      setCnBusy(false);
+    }
+  }
+
   const pendingExpiryIso = new Date(new Date(tracked.createdAt).getTime() + (settings.pendingOrderExpiryHours || 48) * 3600_000).toISOString();
   const currentStep = ORDER_STEPS.indexOf(tracked.status);
   const stepDate = (status: OrderStatus) => tracked.events.find((e) => e.status === status)?.created_at ?? null;
@@ -385,6 +413,31 @@ function TrackResult({
           </div>
         </section>
       )}
+
+      <section className="soft track-docs" style={{ padding: 14, borderRadius: 12, marginBottom: 14 }}>
+        <div className="spread wrap" style={{ gap: 8 }}>
+          <b style={{ fontSize: 14 }}>{t("Avoirs & remboursements", "Credit notes & refunds", "الإشعارات الدائنة والاسترجاع")}</b>
+          <button type="button" className="chip" disabled={cnBusy} onClick={() => void handleCreditNotes()}>
+            {cnBusy ? "…" : t("Voir mes avoirs", "Load my credit notes", "عرض إشعاراتي الدائنة")}
+          </button>
+        </div>
+        {creditNotes && creditNotes.length > 0 && (
+          <div className="row wrap" style={{ gap: 8, marginTop: 10 }}>
+            {creditNotes.map((cn) => (
+              <button
+                type="button"
+                key={cn.doc_number}
+                className="chip"
+                onClick={() => {
+                  void import("../../lib/orderDoc").then(({ openOrderDocumentPrint }) => openOrderDocumentPrint(cn, langKey));
+                }}
+              >
+                {cn.doc_number} · {money(cn.totals.total)}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
 
       <div className="track-card">
         <div className="spread wrap track-card-head">
@@ -602,6 +655,7 @@ function TrackResult({
                   <span className="track-thumb">{image ? <img src={image} alt="" /> : <PackageSearch />}</span>
                   <div>
                     <b>{item.product_name}</b>
+                    {item.variant_label ? <small style={{ display: "block" }}>{item.variant_label}</small> : null}
                     <small>
                       {item.product_brand} · {item.quantity} × {money(item.unit_price)}
                     </small>
@@ -667,4 +721,112 @@ function TrackResult({
       </div>
     </section>
   );
+}
+
+function WarrantyLookupBox() {
+  const { t, langKey } = useStorefront();
+  const [serial, setSerial] = useState("");
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<SerialWarrantyResult | null>(null);
+  const [err, setErr] = useState("");
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setErr("");
+    setResult(null);
+    setBusy(true);
+    try {
+      const { lookupSerialWarranty } = await import("../../lib/storefrontApi");
+      setResult(await lookupSerialWarranty(serial, phone));
+    } catch (error) {
+      setErr(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const statusText = (st: string) =>
+    st === "active"
+      ? t("Sous garantie active", "Under active warranty", "الضمان ساري")
+      : st === "expired"
+        ? t("Garantie expirée", "Warranty expired", "انتهت فترة الضمان")
+        : st === "in_rma"
+          ? t("En cours de traitement SAV (RMA)", "In warranty service (RMA)", "قيد المتابعة في مركز الضمان (RMA)")
+          : t("Sans durée de garantie enregistrée", "No warranty duration recorded", "لا توجد مدة ضمان مسجلة");
+
+  return (
+    <section className="soft" style={{ marginTop: 22, padding: 18, borderRadius: 14 }} aria-label={t("Vérification de garantie", "Warranty check", "التحقق من الضمان")}>
+      <h2 className="row" style={{ fontSize: 18, gap: 8, margin: "0 0 6px" }}>
+        <ShieldCheck size={20} /> {t("Vérifier une garantie par numéro de série", "Check warranty by serial number", "التحقق من الضمان برقم تسلسلي")}
+      </h2>
+      <p className="soft-text" style={{ margin: "0 0 12px", fontSize: 13 }}>
+        {t("Entrez le numéro de série (S/N) enregistré sur votre facture et le numéro de téléphone utilisé lors de l'achat.", "Enter the serial number (S/N) recorded for your order and the phone number used at purchase.", "أدخل الرقم التسلسلي (S/N) المسجل في طلبك ورقم الهاتف المستخدم عند الشراء.")}
+      </p>
+      <form className="row wrap" style={{ gap: 8 }} onSubmit={submit}>
+        <input
+          value={serial}
+          onChange={(e) => setSerial(e.target.value)}
+          dir="ltr"
+          maxLength={80}
+          placeholder={t("Numéro de série (ex : SN-...)", "Serial number (e.g. SN-...)", "الرقم التسلسلي (مثال: SN-...)")}
+          aria-label={t("Numéro de série", "Serial number", "الرقم التسلسلي")}
+          required
+          style={{ flex: "1 1 200px" }}
+        />
+        <input
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          dir="ltr"
+          inputMode="tel"
+          maxLength={20}
+          placeholder="0550 12 34 56"
+          aria-label={t("Téléphone d'achat", "Purchase phone", "هاتف الشراء")}
+          required
+          style={{ flex: "1 1 160px" }}
+        />
+        <button type="submit" className="cta" disabled={busy}>
+          {busy ? t("Vérification…", "Checking…", "جارٍ التحقق…") : t("Vérifier", "Check", "تحقق")}
+        </button>
+      </form>
+      {err && <p className="form-error" role="alert" style={{ color: "#d33", marginTop: 10 }}>{err}</p>}
+      {result && (
+        <div className="soft" style={{ marginTop: 14, padding: 14, borderRadius: 12, display: "grid", gap: 6 }} role="status">
+          <div className="spread wrap" style={{ gap: 8 }}>
+            <b>{result.brand} · {result.product_name}</b>
+            <span className="chip sm active">{statusText(result.warranty_status)}</span>
+          </div>
+          <small className="soft-text" dir="ltr">S/N: {result.serial_number} · SKU: {result.sku}</small>
+          <div style={{ fontSize: 13 }}>
+            {t("Achat :", "Purchased:", "الشراء:")} <b>{formatDate(result.purchased_at, langKey)}</b>
+            {result.warranty_months > 0 && <> · {t(`${result.warranty_months} mois de garantie`, `${result.warranty_months} months warranty`, `ضمان ${result.warranty_months} شهر`)}</>}
+          </div>
+          {result.warranty_expires_at && (
+            <div style={{ fontSize: 13 }}>
+              {t("Garantie jusqu'au :", "Warranty valid until:", "الضمان صالح إلى غاية:")} <b>{formatDate(result.warranty_expires_at, langKey)}</b>
+            </div>
+          )}
+          {result.rma && (
+            <div className="chip sm" style={{ marginTop: 4 }}>
+              RMA {result.rma.reference} · {statusLabelRma(result.rma.status, t)}
+              {result.rma.customer_note ? ` — ${result.rma.customer_note}` : ""}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function statusLabelRma(status: string, t: (fr: string, en: string, ar: string) => string): string {
+  const map: Record<string, [string, string, string]> = {
+    requested: ["Reçue", "Requested", "تم الاستلام"],
+    received: ["Pièce reçue", "Item received", "استلمنا القطعة"],
+    inspecting: ["En diagnostic", "Inspecting", "قيد الفحص"],
+    replaced: ["Remplacée", "Replaced", "تم الاستبدال"],
+    refunded: ["Remboursée", "Refunded", "تم الاسترجاع"],
+    rejected: ["Refusée", "Rejected", "مرفوض"],
+  };
+  const row = map[status] || [status, status, status];
+  return t(row[0], row[1], row[2]);
 }

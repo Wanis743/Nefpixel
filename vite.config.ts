@@ -53,6 +53,21 @@ function buildConnectSources(supabaseUrl: string, includeLocal = false): string 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
   const supabaseUrl = (process.env.VITE_SUPABASE_URL || env.VITE_SUPABASE_URL || "").trim();
+  // Preview DB isolation: never build a Vercel Preview against the production Supabase project
+  // unless the operator explicitly opts out via VITE_ALLOW_PROD_DB_ON_PREVIEW=true.
+  const vercelEnv = (process.env.VERCEL_ENV || env.VERCEL_ENV || "").trim();
+  const allowProdOnPreview =
+    (process.env.VITE_ALLOW_PROD_DB_ON_PREVIEW || env.VITE_ALLOW_PROD_DB_ON_PREVIEW || "").trim() === "true";
+  if (vercelEnv === "preview" && supabaseUrl && !allowProdOnPreview) {
+    const host = supabaseUrl.replace(/^https?:\/\//i, "").split("/")[0].toLowerCase();
+    if (host === "zclwdwelaoyzkmdrsygk.supabase.co") {
+      throw new Error(
+        "Refusing to build a Vercel Preview deployment against the production Supabase database. " +
+          "Configure Preview VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY to point to a staging project " +
+          "(node scripts/setup-staging-env.mjs), or set VITE_ALLOW_PROD_DB_ON_PREVIEW=true to override.",
+      );
+    }
+  }
   const previewCsp = [
     "default-src 'self'",
     "base-uri 'self'",
@@ -73,11 +88,11 @@ export default defineConfig(({ mode }) => {
     "base-uri 'self'",
     "object-src 'none'",
     "form-action 'self'",
-    "script-src 'self' https://connect.facebook.net",
+    "script-src 'self' https://connect.facebook.net https://www.googletagmanager.com https://analytics.tiktok.com https://sc-static.net",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    `connect-src ${buildConnectSources(supabaseUrl)} https://www.facebook.com`,
+    `connect-src ${buildConnectSources(supabaseUrl)} https://www.facebook.com https://www.facebook.net https://www.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://analytics.tiktok.com https://tr.snapchat.com`,
     "manifest-src 'self'",
     "worker-src 'self'",
     "upgrade-insecure-requests",

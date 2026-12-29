@@ -11,11 +11,16 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { browseToSearchParams, sameFilters, searchParamsToBrowse } from "../../lib/browseUrl";
-import { trackMetaEvent } from "../../lib/metaPixel";
-import { fetchStorefrontData, validatePromotion, type StorefrontData } from "../../lib/storefrontApi";
-import { localized, normalizeSearch } from "../../lib/format";
+import { configureMarketing, trackMetaEvent } from "../../lib/metaPixel";
+import { fetchQuestionsByIds, fetchStorefrontData, logSearchQuery, validatePromotion, type StorefrontData } from "../../lib/storefrontApi";
+import { localized } from "../../lib/format";
 import { errorMessage } from "../../lib/supabase";
-import type { Brand, BuyingGuide, Category, City, HeroSlide, Lang, LegalPageLink, Product, PromoValidation, Review, StoreSettings, Wilaya } from "../../lib/types";
+import type { Brand, BuyingGuide, Category, City, HeroSlide, Lang, LegalPageLink, Product, ProductVariant, PromoValidation, Review, StorefrontCapabilities, StoreSettings, Wilaya } from "../../lib/types";
+import { cartCapFor, cartLineKey, effectiveStock, parseCartLineKey, unitPriceFor } from "../../lib/pricing";
+import { rankProductsBySearch } from "../../lib/search";
+import { matchesSpecFilters, type SpecFilters } from "../../lib/specFacets";
+import { localizePath, stripLangPrefix } from "../../lib/localeUrl";
+import { applySeoHead } from "../../lib/seoHead";
 import { useToast } from "../../components/Toast";
 import StorefrontSkeleton from "./StorefrontSkeleton";
 import { DEFAULT_LANDING_CONFIG } from "../../lib/landingConfig";
@@ -42,9 +47,14 @@ export interface AddressState {
   pickup?: boolean;
 }
 
-function cartCap(p: Product): number {
-  return p.stock > 0 ? p.stock : p.preorderEnabled ? 50 : 0;
-}
+const DEFAULT_CAPABILITIES: StorefrontCapabilities = {
+  extendedCatalog: false,
+  photoReviews: false,
+  timbre: false,
+  newsletterCampaigns: false,
+};
+
+const LANG_INDEX: Record<Lang, number> = { fr: 0, en: 1, ar: 2 };
 
 export interface BrowseState {
   group: number;
@@ -58,6 +68,7 @@ export interface BrowseState {
   priceMin: string;
   priceMax: string;
   rating: number;
+  specFilters: SpecFilters;
 }
 
 export interface RatingSummary {
@@ -77,6 +88,7 @@ export const EMPTY_BROWSE: BrowseState = {
   priceMin: "",
   priceMax: "",
   rating: 0,
+  specFilters: {},
 };
 
 const EMPTY_DATA: StorefrontData | null = null;
@@ -135,6 +147,9 @@ export interface StorefrontContextValue {
   ar: boolean;
   locale: string;
   setLang: (lang: number) => void;
+  /** Localizes an internal storefront path for the active language (e.g. /fr/product/...). */
+  to: (path: string) => string;
+  capabilities: StorefrontCapabilities;
   t: (fr: string, en: string, ar: string) => string;
   money: (n: number) => string;
   catName: (category: Category) => string;
@@ -168,11 +183,12 @@ export interface StorefrontContextValue {
   catalogRef: React.RefObject<HTMLElement | null>;
 
   cart: Record<string, number>;
-  bag: { product: Product; quantity: number }[];
+  bag: { product: Product; quantity: number; key: string; variant: ProductVariant | null; unitPrice: number }[];
   cartCount: number;
   cartSubtotal: number;
-  addToCart: (ids: string[], openCart?: boolean) => void;
-  loadCartItems: (items: { id: string; quantity: number }[], openCart?: boolean) => void;
+  addToCart: (ids: string[], openCart?: boolean, variantId?: string | null) => void;
+  addVariantToCart: (productId: string, variantId: string | null, quantity?: number, openCart?: boolean) => void;
+  loadCartItems: (items: { id: string; quantity: number; variantId?: string | null }[], openCart?: boolean) => void;
   updateQuantity: (id: string, qty: number) => void;
   clearCart: () => void;
 
@@ -207,7 +223,8 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
-  const { pathname } = location;
+  const { pathname: rawPathname } = location;
+  const { lang: urlLang, basePath: pathname } = stripLangPrefix(rawPathname);
   const [, setSearchParams] = useSearchParams();
   const query = useQuery({
     queryKey: ["storefront"],
@@ -222,17 +239,36 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     void query.refetch();
   }, [query]);
 
-  // Language: an explicit choice on this device wins; otherwise the store
-  // default from Settings (English unless the owner changes it).
-  const [langRaw, setLangRaw] = useLocalState<number | null>("np-lang", null);
-  const defaultLang = data?.settings.defaultLang;
-  const fallbackLang = defaultLang === "fr" ? 0 : defaultLang === "ar" ? 2 : 1;
-  const storedLang = langRaw === 0 || langRaw === 1 || langRaw === 2 ? langRaw : null;
-  const lang = storedLang ?? fallbackLang;
+  // Language: derived from URL prefix (unprefixed = en, /fr = fr, /ar = ar); np-lang is only kept in sync.
+  const [, setLangRaw] = useLocalState<number | null>("np-lang", null);
+
+  // Explicit URL language prefixes (/fr, /ar) win for SEO/shareability; /en redirects to unprefixed English.
+  useEffect(() => {
+    if (!urlLang) return;
+    const idx = LANG_INDEX[urlLang];
+    setLangRaw((prev) => (prev === idx ? prev : idx));
+    if (urlLang === "en") {
+      navigate({ pathname: localizePath(pathname, "en"), search: location.search || undefined }, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlLang]);
+
+  // URL prefix is the single source of truth so canonical URLs, hreflang clusters and rendered language always match.
+  // Unprefixed URLs are canonical English; /fr/* is French; /ar/* is Arabic (setLang navigates to the localized URL).
+  const lang = urlLang ? LANG_INDEX[urlLang] : 1;
   const langKey: Lang = lang === 2 ? "ar" : lang === 1 ? "en" : "fr";
   const ar = lang === 2;
   const locale = langKey === "ar" ? "ar-DZ" : langKey === "en" ? "en-GB" : "fr-DZ";
-  const setLang = useCallback((next: number) => setLangRaw([0, 1, 2].includes(next) ? next : 1), [setLangRaw]);
+  const setLang = useCallback(
+    (next: number) => {
+      const clean = [0, 1, 2].includes(next) ? next : 1;
+      setLangRaw(clean);
+      const nextLang: Lang = clean === 0 ? "fr" : clean === 2 ? "ar" : "en";
+      navigate({ pathname: localizePath(pathname, nextLang), search: location.search || undefined }, { replace: true });
+    },
+    [setLangRaw, navigate, pathname, location.search],
+  );
+  const to = useCallback((path: string) => localizePath(path, langKey), [langKey]);
   const t = useCallback(
     (fr: string, en: string, arText: string) => (langKey === "ar" ? arText : langKey === "en" ? en : fr),
     [langKey],
@@ -302,18 +338,30 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     document.documentElement.dir = ar ? "rtl" : "ltr";
   }, [locale, ar]);
 
-  // Store identity drives the homepage title and favicon (inner pages set their own descriptive titles).
+  // Store identity drives the homepage title and SEO head (inner pages set their own titles).
   useEffect(() => {
     if (!data) return;
     if (pathname === "/") {
       const tagline = localized(data.settings.tagline, langKey);
-      document.title = tagline ? `${data.settings.storeName} — ${tagline}` : data.settings.storeName;
+      const title = tagline ? `${data.settings.storeName} — ${tagline}` : data.settings.storeName;
+      applySeoHead({
+        title,
+        description: tagline || localized(data.settings.tagline, "fr"),
+        canonicalPath: "/",
+        lang: langKey,
+        type: "website",
+      });
     }
     if (data.settings.logoUrl) {
       const icon = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
       if (icon) icon.href = data.settings.logoUrl;
     }
   }, [data, langKey, pathname]);
+
+  // Marketing pixel IDs and Meta CAPI switch come from store settings (Settings -> Marketing & Tracking).
+  useEffect(() => {
+    if (data?.settings.marketingConfig) configureMarketing(data.settings.marketingConfig);
+  }, [data?.settings.marketingConfig]);
 
   // Panel + drawer state.
   const [panel, setPanel] = useState<PanelName>("");
@@ -343,19 +391,25 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     const ids = new Set(products.map((p) => p.id));
     setCartRaw((prev) => {
       const next: Record<string, number> = {};
-      let changed = false;
-      for (const [id, qty] of Object.entries(prev || {})) {
-        const product = productById.get(id);
-        const cap = product ? cartCap(product) : 0;
-        if (!product || cap <= 0) {
-          changed = true;
-          continue;
+      for (const [rawKey, rawQty] of Object.entries(prev || {})) {
+        const { productId, variantId } = parseCartLineKey(rawKey);
+        const product = productById.get(productId);
+        if (!product) continue;
+        let variant = variantId ? product.variants.find((v) => v.id === variantId && v.isActive) || null : null;
+        if (!variant && product.variants.length > 0) {
+          variant = product.variants.find((v) => v.isActive && v.stock > 0) || product.variants.find((v) => v.isActive) || null;
         }
-        const clamped = Math.max(1, Math.min(Number(qty) || 1, cap));
-        if (clamped !== qty) changed = true;
-        next[id] = clamped;
+        const key = cartLineKey(product.id, variant?.id || null);
+        const cap = cartCapFor(product, variant, productById);
+        if (cap <= 0) continue;
+        const clamped = Math.max(1, Math.min(Number(rawQty) || 1, cap));
+        next[key] = Math.min(cap, Math.max(next[key] || 0, clamped));
       }
-      return changed || Object.keys(next).length !== Object.keys(prev || {}).length ? next : prev;
+      const prevKeys = Object.keys(prev || {});
+      const nextKeys = Object.keys(next);
+      const changed =
+        prevKeys.length !== nextKeys.length || nextKeys.some((k) => prev[k] !== next[k]);
+      return changed ? next : prev;
     });
     setWishRaw((prev) => {
       const next = (Array.isArray(prev) ? prev : []).filter((id) => ids.has(id));
@@ -374,8 +428,12 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
 
   const cart = useMemo(() => {
     const clean: Record<string, number> = {};
-    for (const [id, qty] of Object.entries(cartRaw || {})) {
-      if (productById.has(id) && Number(qty) > 0) clean[id] = Number(qty);
+    for (const [key, qty] of Object.entries(cartRaw || {})) {
+      const { productId, variantId } = parseCartLineKey(key);
+      const p = productById.get(productId);
+      if (!p || Number(qty) <= 0) continue;
+      if (variantId && !p.variants.some((v) => v.id === variantId && v.isActive)) continue;
+      clean[cartLineKey(p.id, variantId && p.variants.length ? variantId : null)] = Number(qty);
     }
     return clean;
   }, [cartRaw, productById]);
@@ -392,12 +450,18 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const bag = useMemo(
     () =>
       Object.entries(cart)
-        .map(([id, quantity]) => ({ product: productById.get(id)!, quantity }))
+        .map(([key, quantity]) => {
+          const { productId, variantId } = parseCartLineKey(key);
+          const product = productById.get(productId)!;
+          const variant = variantId ? product.variants.find((v) => v.id === variantId) || null : null;
+          const unitPrice = unitPriceFor(product, variant, quantity);
+          return { product, quantity, key, variant, unitPrice };
+        })
         .filter((entry) => Boolean(entry.product)),
     [cart, productById],
   );
   const cartCount = useMemo(() => bag.reduce((sum, entry) => sum + entry.quantity, 0), [bag]);
-  const cartSubtotal = useMemo(() => bag.reduce((sum, entry) => sum + entry.product.price * entry.quantity, 0), [bag]);
+  const cartSubtotal = useMemo(() => bag.reduce((sum, entry) => sum + entry.unitPrice * entry.quantity, 0), [bag]);
 
   // Address sanitisation.
   const address = useMemo<AddressState>(() => {
@@ -452,7 +516,11 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const [promoCode, setPromoCode] = useState("");
   const [promo, setPromo] = useState<PromoValidation | null>(null);
   const [promoLoading, setPromoLoading] = useState(false);
-  const bagKey = useMemo(() => bag.map((b) => `${b.product.id}:${b.quantity}`).join("|"), [bag]);
+  const bagKey = useMemo(() => bag.map((b) => `${b.key}:${b.quantity}:${b.unitPrice}`).join("|"), [bag]);
+  const promoItems = useMemo(
+    () => bag.map((b) => ({ product_id: b.product.id, quantity: b.quantity, ...(b.variant ? { variant_id: b.variant.id } : {}) })),
+    [bag],
+  );
 
   useEffect(() => {
     if (!promoCode) {
@@ -465,7 +533,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     }
     let cancelled = false;
     setPromoLoading(true);
-    validatePromotion(promoCode, bag.map((b) => ({ product_id: b.product.id, quantity: b.quantity })))
+    validatePromotion(promoCode, promoItems)
       .then((result) => {
         if (!cancelled) setPromo(result);
       })
@@ -479,7 +547,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [promoCode, bagKey]);
+  }, [promoCode, bagKey, promoItems]);
 
   const applyPromo = useCallback(
     async (rawCode: string) => {
@@ -491,7 +559,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       }
       setPromoLoading(true);
       try {
-        const result = await validatePromotion(code, bag.map((b) => ({ product_id: b.product.id, quantity: b.quantity })));
+        const result = await validatePromotion(code, promoItems);
         setPromoCode(code);
         setPromo(result);
         return result.valid;
@@ -512,32 +580,44 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const discountTotal = promo?.valid ? Number(promo.discount_total ?? 0) : 0;
   const orderTotal = Math.max(0, cartSubtotal - discountTotal) + deliveryFee;
 
-  // Cart operations.
+  // Cart operations (variant-aware line keys).
   const addToCart = useCallback(
-    (ids: string[], openCart = true) => {
+    (ids: string[], openCart = true, variantId?: string | null) => {
       if (!ids.length) return;
       const next: Record<string, number> = { ...cart };
       let added = 0;
       let skipped = 0;
+      let addedValue = 0;
       for (const id of ids) {
         const product = productById.get(id);
-        const cap = product ? cartCap(product) : 0;
-        if (!product || cap <= 0) {
+        if (!product) {
           skipped++;
           continue;
         }
-        const current = Number(next[id]) || 0;
-        if (current >= cap) {
+        let variant: ProductVariant | null = null;
+        if (product.variants.length > 0) {
+          variant = variantId
+            ? product.variants.find((v) => v.id === variantId && v.isActive) || null
+            : product.variants.find((v) => v.isActive && v.stock > 0) || product.variants.find((v) => v.isActive) || null;
+          if (!variant) {
+            skipped++;
+            continue;
+          }
+        }
+        const key = cartLineKey(product.id, variant?.id || null);
+        const cap = cartCapFor(product, variant, productById);
+        const current = Number(next[key]) || 0;
+        if (cap <= 0 || current >= cap) {
           skipped++;
           continue;
         }
-        next[id] = Math.min(cap, current + 1);
+        next[key] = Math.min(cap, current + 1);
+        addedValue += unitPriceFor(product, variant, next[key]);
         added++;
       }
       if (added > 0) {
         setCartRaw(next);
-        const addedValue = ids.reduce((sum, id) => sum + (productById.get(id)?.price ?? 0), 0);
-        trackMetaEvent("AddToCart", { content_ids: ids, content_type: "product", value: addedValue, currency: "DZD" });
+        trackMetaEvent("AddToCart", { content_ids: ids.slice(0, 20), content_type: "product", value: Math.round(addedValue), currency: "DZD" });
         toast.push(t("Ajouté au panier.", "Added to your bag.", "تمت الإضافة إلى السلة."));
         if (openCart) setPanel("cart");
       }
@@ -551,23 +631,61 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     [cart, productById, setCartRaw, t, toast],
   );
 
+  const addVariantToCart = useCallback(
+    (productId: string, variantId: string | null, quantity = 1, openCart = false) => {
+      const product = productById.get(productId);
+      if (!product) return;
+      const variant = variantId ? product.variants.find((v) => v.id === variantId && v.isActive) || null : null;
+      if (variantId && !variant) return;
+      const key = cartLineKey(productId, variant?.id || null);
+      const cap = cartCapFor(product, variant, productById);
+      const current = Number(cart[key]) || 0;
+      const addQty = Math.max(1, Math.floor(quantity || 1));
+      if (cap <= 0 || current >= cap) {
+        toast.push(
+          t("Stock maximum atteint pour cet article.", "Stock limit reached for this item.", "تم بلوغ الحد الأقصى للمخزون."),
+          "error",
+        );
+        return;
+      }
+      const next = { ...cart, [key]: Math.min(cap, current + addQty) };
+      setCartRaw(next);
+      trackMetaEvent("AddToCart", { content_ids: [variant?.id || productId], content_type: "product", value: unitPriceFor(product, variant, 1) * addQty, currency: "DZD" });
+      toast.push(t("Ajouté au panier.", "Added to your bag.", "تمت الإضافة إلى السلة."));
+      if (openCart) setPanel("cart");
+    },
+    [cart, productById, setCartRaw, t, toast],
+  );
+
   const loadCartItems = useCallback(
-    (items: { id: string; quantity: number }[], openCart = true) => {
+    (items: { id: string; quantity: number; variantId?: string | null }[], openCart = true) => {
       const next: Record<string, number> = { ...cart };
       let added = 0;
       let skipped = 0;
       for (const entry of items) {
         const product = productById.get(entry.id);
-        const cap = product ? cartCap(product) : 0;
-        if (!product || cap <= 0) {
+        if (!product) {
           skipped++;
           continue;
         }
-        const current = Number(next[entry.id]) || 0;
+        let variant: ProductVariant | null = null;
+        if (product.variants.length > 0) {
+          variant = (entry.variantId && product.variants.find((v) => v.id === entry.variantId && v.isActive)) ||
+            product.variants.find((v) => v.isActive && v.stock > 0) ||
+            product.variants.find((v) => v.isActive) ||
+            null;
+          if (!variant) {
+            skipped++;
+            continue;
+          }
+        }
+        const key = cartLineKey(product.id, variant?.id || null);
+        const cap = cartCapFor(product, variant, productById);
+        const current = Number(next[key]) || 0;
         const target = Math.min(cap, current + Math.max(1, Math.floor(entry.quantity || 1)));
         if (target > current) {
           added++;
-          next[entry.id] = target;
+          next[key] = target;
         } else {
           skipped++;
         }
@@ -588,13 +706,16 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
 
   const updateQuantity = useCallback(
     (id: string, qty: number) => {
-      const product = productById.get(id);
+      const { productId, variantId } = parseCartLineKey(id);
+      const product = productById.get(productId);
+      const variant = variantId && product ? product.variants.find((v) => v.id === variantId) || null : null;
+      const key = product ? cartLineKey(product.id, variant && product.variants.length ? variant.id : null) : id;
+      const cap = product ? cartCapFor(product, variant, productById) : 0;
       setCartRaw((prev) => {
         const next = { ...(prev || {}) };
-        const cap = product ? cartCap(product) : 0;
         const value = Math.max(0, Math.min(cap, Math.floor(qty)));
-        if (value <= 0) delete next[id];
-        else next[id] = value;
+        delete next[id];
+        if (value > 0) next[key] = value;
         return next;
       });
     },
@@ -669,12 +790,12 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       setPanel("");
       if (pathname !== "/") {
         const sp = browseToSearchParams(nextBrowse, categories, defaultGroup);
-        navigate({ pathname: "/", search: sp.toString() ? `?${sp.toString()}` : "" });
+        navigate({ pathname: localizePath("/", langKey), search: sp.toString() ? `?${sp.toString()}` : "" });
       } else {
         scrollToCatalog();
       }
     },
-    [scrollToCatalog, pathname, navigate, categories, landingConfig, defaultGroup],
+    [scrollToCatalog, pathname, navigate, categories, landingConfig, defaultGroup, langKey],
   );
 
   const browseRef = useRef(browseState);
@@ -711,32 +832,30 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     }
   }, [browseState, categories, pathname, location.search, data, setSearchParams, defaultGroup]);
 
+  const searchOpts = useMemo(
+    () => ({
+      brandName,
+      categoryName: (id: string) => {
+        const c = categoryById.get(id);
+        return c ? Object.values(c.name).join(" ") : "";
+      },
+    }),
+    [brandName, categoryById],
+  );
+
   const match = useCallback(
     (product: Product, term: string) => {
       const clean = term.trim();
       if (!clean) return true;
-      const category = categoryById.get(product.categoryId);
-      const brand = brandById.get(product.brandId);
-      const haystack = normalizeSearch(
-        [
-          product.name,
-          product.sku,
-          brand?.name ?? "",
-          ...product.specs,
-          ...(category ? Object.values(category.name) : []),
-          ...product.useCases,
-          ...product.useCases.map((u) => USE_CASE_KEYS.find((k) => k === u) ?? ""),
-          "gaming creative work",
-        ].join(" "),
-      );
-      return clean
-        .split(/\s+/)
-        .every((word) => haystack.includes(normalizeSearch(word)));
+      return rankProductsBySearch([product], clean, searchOpts).length > 0;
     },
-    [brandById, categoryById],
+    [searchOpts],
   );
 
-  const searchResults = useMemo(() => products.filter((p) => match(p, queryText)), [products, match, queryText]);
+  const searchResults = useMemo(
+    () => (queryText.trim() ? rankProductsBySearch(products, queryText, searchOpts) : []),
+    [products, queryText, searchOpts],
+  );
 
   const catalogItems = useMemo(() => {
     const rank = new Map(data?.bestsellerIds.map((id, index) => [id, index]) ?? []);
@@ -783,12 +902,19 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
         (!browseState.cats.length || browseState.cats.includes(p.categoryId)) &&
         (!browseState.brand || brandById.get(p.brandId)?.name === browseState.brand) &&
         (browseState.useCase < 0 || p.useCases.includes(USE_CASE_KEYS[browseState.useCase])) &&
-        (!browseState.available || p.stock > 0) &&
+        (!browseState.available || p.stock > 0 || effectiveStock(p, null, productById) > 0) &&
         (!hasMin || p.price >= min) &&
         (!hasMax || p.price <= max) &&
         (!browseState.rating || ratingOf(p) >= browseState.rating) &&
-        match(p, browseState.search),
+        matchesSpecFilters(p, browseState.specFilters),
     );
+
+    const cleanSearch = browseState.search.trim();
+    if (cleanSearch) {
+      list = rankProductsBySearch(list, cleanSearch, searchOpts);
+      if (browseState.sort === 0) return list;
+    }
+
     switch (browseState.sort) {
       case 1:
         list = [...list].sort((a, b) => a.price - b.price);
@@ -816,13 +942,27 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
         break;
     }
     return list;
-  }, [products, data?.bestsellerIds, browseState, brandById, match, reviewsByProduct, landingConfig]);
+  }, [products, data?.bestsellerIds, browseState, brandById, searchOpts, reviewsByProduct, landingConfig, productById]);
+
+  // Debounced search analytics (records both zero-result and successful searches for admin insights).
+  const lastLoggedSearchRef = useRef("");
+  useEffect(() => {
+    if (!data || pathname !== "/") return;
+    const q = browseState.search.trim();
+    if (q.length < 2) return;
+    const signature = `${q}|${catalogItems.length}`;
+    if (lastLoggedSearchRef.current === signature) return;
+    const timer = window.setTimeout(() => {
+      lastLoggedSearchRef.current = signature;
+      logSearchQuery(q, catalogItems.length, langKey);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [browseState.search, catalogItems.length, langKey, data, pathname]);
 
   const openTrack = useCallback(() => {
     setPanel("");
-    navigate("/track");
-  }, [navigate]);
-
+    navigate(localizePath("/track", langKey));
+  }, [navigate, langKey]);
   const markProductViewed = useCallback(
     (id: string) => {
       setProductId(id);
@@ -840,9 +980,9 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       if (!product) return;
       markProductViewed(id);
       setPanel("");
-      navigate(`/product/${encodeURIComponent(product.slug)}`);
+      navigate(localizePath(`/product/${encodeURIComponent(product.slug)}`, langKey));
     },
-    [productById, markProductViewed, navigate],
+    [productById, markProductViewed, navigate, langKey],
   );
 
   const errorText = useCallback((err: unknown) => errorMessage(err), []);
@@ -869,6 +1009,8 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       ar,
       locale,
       setLang,
+      to,
+      capabilities: data.capabilities || DEFAULT_CAPABILITIES,
       t,
       money,
       catName,
@@ -903,6 +1045,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       cartCount,
       cartSubtotal,
       addToCart,
+      addVariantToCart,
       loadCartItems,
       updateQuantity,
       clearCart,
@@ -943,6 +1086,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     ar,
     locale,
     setLang,
+    to,
     t,
     money,
     catName,
@@ -974,6 +1118,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     cartCount,
     cartSubtotal,
     addToCart,
+    addVariantToCart,
     loadCartItems,
     updateQuantity,
     clearCart,
@@ -1002,7 +1147,12 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   if (!value) {
     return <StorefrontShell loading={loading} error={error} refetch={refetch} />;
   }
-  return <StorefrontContext.Provider value={value}>{children}</StorefrontContext.Provider>;
+  return (
+    <StorefrontContext.Provider value={value}>
+      {children}
+      <QaAnswerWatcher />
+    </StorefrontContext.Provider>
+  );
 }
 
 function StorefrontShell({ loading, error, refetch }: { loading: boolean; error: string | null; refetch: () => void }) {
@@ -1025,6 +1175,73 @@ function StorefrontShell({ loading, error, refetch }: { loading: boolean; error:
       </div>
     </div>
   );
+}
+
+function QaAnswerWatcher() {
+  const { t, langKey } = useStorefront();
+  const toast = useToast();
+  const notifiedRef = useRef<Set<string> | null>(null);
+  const runningRef = useRef(false);
+
+  useEffect(() => {
+    const readJson = (key: string): string[] => {
+      try {
+        const v = JSON.parse(localStorage.getItem(key) || "[]");
+        return Array.isArray(v) ? v.map(String) : [];
+      } catch {
+        return [];
+      }
+    };
+    if (!notifiedRef.current) notifiedRef.current = new Set(readJson("np-qa-notified"));
+
+    async function check() {
+      if (runningRef.current) return;
+      let askedIds: string[] = [];
+      try {
+        const raw = JSON.parse(localStorage.getItem("np-qa-asked") || "[]");
+        if (Array.isArray(raw)) askedIds = raw.map((x) => (typeof x === "string" ? x : String(x?.id || ""))).filter(Boolean).slice(0, 30);
+      } catch {
+        askedIds = [];
+      }
+      if (!askedIds.length) return;
+      runningRef.current = true;
+      try {
+        const questions = await fetchQuestionsByIds(askedIds);
+        const notified = notifiedRef.current!;
+        const newlyAnswered = questions.filter((q) => q.status === "answered" && q.answer && !notified.has(q.id));
+        if (!newlyAnswered.length) return;
+        for (const q of newlyAnswered) {
+          notified.add(q.id);
+          toast.push(
+            t(
+              `Réponse reçue pour votre question sur « ${q.product_name} » : ${q.answer.slice(0, 90)}`,
+              `Your question about "${q.product_name}" was answered: ${q.answer.slice(0, 90)}`,
+              `تمت الإجابة على سؤالك حول «${q.product_name}»: ${q.answer.slice(0, 90)}`,
+            ),
+          );
+        }
+        try {
+          localStorage.setItem("np-qa-notified", JSON.stringify(Array.from(notified).slice(-100)));
+        } catch {
+          /* storage unavailable */
+        }
+      } finally {
+        runningRef.current = false;
+      }
+    }
+
+    void check();
+    const onAdded = () => void check();
+    window.addEventListener("np-qa-changed", onAdded);
+    const timer = window.setInterval(() => void check(), 90_000);
+    return () => {
+      window.removeEventListener("np-qa-changed", onAdded);
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [langKey]);
+
+  return null;
 }
 
 export function useStorefront(): StorefrontContextValue {

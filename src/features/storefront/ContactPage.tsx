@@ -2,13 +2,14 @@ import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { Clock, Mail, MapPin, MessageCircle, Phone, ShoppingBag, Store } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
+import { applySeoHead } from "../../lib/seoHead";
 
 export default function ContactPage() {
-  const { settings, t } = useStorefront();
+  const { settings, t, langKey } = useStorefront();
 
   useEffect(() => {
-    document.title = `${t("Contact & retrait en magasin", "Contact & store pickup", "الاتصال والاستلام من المحل")} — ${settings.storeName}`;
-  }, [settings.storeName, t]);
+    applySeoHead({ title: `${t("Contact & retrait en magasin", "Contact & store pickup", "الاتصال والاستلام من المحل")} — ${settings.storeName}`, canonicalPath: "/contact", lang: langKey });
+  }, [settings.storeName, t, langKey]);
 
   const phone = settings.contactPhone || settings.legalPhone;
   const email = settings.contactEmail || settings.legalEmail;

@@ -83,6 +83,9 @@ export interface ProductSeoInput {
     | "stock"
     | "imageUrl"
     | "gallery"
+    | "gtin"
+    | "mpn"
+    | "preorderEnabled"
   >;
   url: string;
   origin: string;
@@ -118,6 +121,18 @@ export function buildProductJsonLd({ product, url, origin, brandName, rating }: 
       itemCondition: "https://schema.org/NewCondition",
     },
   };
+
+  if (product.gtin) {
+    const g = String(product.gtin).trim();
+    if (/^\d{13}$/.test(g)) jsonLd.gtin13 = g;
+    else if (/^\d{12}$/.test(g)) jsonLd.gtin12 = g;
+    else if (/^\d{8}$/.test(g)) jsonLd.gtin8 = g;
+    else if (/^\d{14}$/.test(g)) jsonLd.gtin14 = g;
+  }
+  if (product.mpn && product.mpn.trim()) jsonLd.mpn = product.mpn.trim();
+  if (product.preorderEnabled && product.stock <= 0 && jsonLd.offers && typeof jsonLd.offers === "object") {
+    (jsonLd.offers as Record<string, unknown>).availability = "https://schema.org/PreOrder";
+  }
 
   // Only include aggregateRating when the product has real approved reviews.
   if (rating && rating.count > 0 && rating.avg > 0) {

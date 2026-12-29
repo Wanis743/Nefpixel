@@ -17,6 +17,7 @@ import { EMPTY_BROWSE, useStorefront } from "./StorefrontContext";
 import { MiniProduct, Price, ProductCard } from "./parts";
 import { safeImageUrl } from "../../lib/security";
 import { localized } from "../../lib/format";
+import { computeSpecFacets, formatSpecValueLabel, type SpecFacetKey, type SpecFilters } from "../../lib/specFacets";
 
 import { Link } from "react-router-dom";
 const SPEC_ICONS = [Cpu, Gpu, MemoryStick];
@@ -48,6 +49,8 @@ export default function Home() {
     settings,
     categoryCount,
     brandCount,
+    to,
+    match,
   } = ctx;
   const [slide, setSlide] = useState(0);
   const pageSize = settings?.landingConfig?.pageSize ?? PAGE_SIZE;
@@ -147,6 +150,15 @@ export default function Home() {
       clear: () => patch({ rating: 0 }),
     });
   }
+  for (const key of Object.keys(browseState.specFilters || {}) as SpecFacetKey[]) {
+    for (const val of browseState.specFilters[key] || []) {
+      activeChips.push({
+        key: `spec-${key}-${val}`,
+        label: formatSpecValueLabel(key, val, langKey),
+        clear: () => toggleSpec(key, val),
+      });
+    }
+  }
   if (browseState.available) {
     activeChips.push({
       key: "stock",
@@ -161,6 +173,29 @@ export default function Home() {
     browseState.cats.length > 0;
 
   const resetAll = () => setBrowse({ ...EMPTY_BROWSE, group: 4 });
+
+  const specScopedProducts = useMemo(() => {
+    return products.filter(
+      (p) =>
+        (!browseState.cats.length || browseState.cats.includes(p.categoryId)) &&
+        (!browseState.brand || brandName(p.brandId) === browseState.brand) &&
+        match(p, browseState.search),
+    );
+  }, [products, browseState.cats, browseState.brand, browseState.search, brandName, match]);
+
+  const specFacetGroups = useMemo(
+    () => computeSpecFacets(specScopedProducts, t, langKey),
+    [specScopedProducts, t, langKey],
+  );
+
+  function toggleSpec(key: SpecFacetKey, value: string) {
+    const current = (browseState.specFilters || {})[key] || [];
+    const next = current.includes(value) ? current.filter((v) => v !== value) : [...current, value];
+    const nextFilters: SpecFilters = { ...(browseState.specFilters || {}) };
+    if (next.length) nextFilters[key] = next;
+    else delete nextFilters[key];
+    patch({ specFilters: nextFilters });
+  }
 
   return (
     <main className="shell">
@@ -386,6 +421,28 @@ export default function Home() {
               </div>
             </div>
 
+            {specFacetGroups.map((group) => (
+              <div className="catalog-filter-group" key={group.key}>
+                <span>{group.label}</span>
+                <div className="row wrap catalog-chip-row">
+                  {group.options.map((opt) => {
+                    const active = (browseState.specFilters[group.key] || []).includes(opt.value);
+                    return (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        className={"chip sm " + (active ? "active" : "")}
+                        aria-pressed={active}
+                        onClick={() => toggleSpec(group.key, opt.value)}
+                      >
+                        {opt.label} <small>({opt.count})</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
             <div className="catalog-filter-group">
               <span>{t("Usage", "Use case", "الاستخدام")}</span>
               <div className="row wrap catalog-chip-row">
@@ -596,6 +653,21 @@ export default function Home() {
         )}
       </section>
       )}
+    
+      <section className="soft" style={{ marginTop: 24, padding: 16, borderRadius: 14 }} aria-label={t("Explorer le catalogue", "Browse the catalog", "تصفح الكتالوج")}>
+        <b style={{ display: "block", marginBottom: 8, fontSize: 13 }}>{t("Toutes les catégories", "All categories", "كل الفئات")}</b>
+        <div className="row wrap" style={{ gap: 6, marginBottom: 14 }}>
+          {categories.map((c) => (
+            <Link key={c.id} className="chip sm" to={to(`/c/${c.slug}`)}>{catName(c)}</Link>
+          ))}
+        </div>
+        <b style={{ display: "block", marginBottom: 8, fontSize: 13 }}>{t("Marques populaires", "Popular brands", "العلامات الشهيرة")}</b>
+        <div className="row wrap" style={{ gap: 6 }}>
+          {brands.slice(0, 48).map((b) => (
+            <Link key={b.id} className="chip sm" to={to(`/brand/${encodeURIComponent(b.slug || b.name.toLowerCase())}`)}>{b.name}</Link>
+          ))}
+        </div>
+      </section>
     </main>
   );
 }

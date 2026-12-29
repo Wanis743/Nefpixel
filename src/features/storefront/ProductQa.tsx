@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HelpCircle, Send } from "lucide-react";
-import { fetchProductQuestions, submitProductQuestion } from "../../lib/storefrontApi";
+import { fetchMyQuestionsByPhone, fetchProductQuestions, submitProductQuestion } from "../../lib/storefrontApi";
+import type { PublicQuestionItem } from "../../lib/types";
+import { Link } from "react-router-dom";
 import { useStorefront } from "./StorefrontContext";
 import { formatDate } from "../../lib/format";
 import { errorMessage } from "../../lib/supabase";
@@ -9,7 +11,11 @@ import { stripControl } from "../../lib/security";
 import { useToast } from "../../components/Toast";
 
 export default function ProductQa({ productId }: { productId: string }) {
-  const { t, langKey } = useStorefront();
+  const { t, langKey, to } = useStorefront();
+  const [lookupPhone, setLookupPhone] = useState("");
+  const [lookupItems, setLookupItems] = useState<PublicQuestionItem[] | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState("");
   const toast = useToast();
   const queryClient = useQueryClient();
   const [author, setAuthor] = useState("");
@@ -25,10 +31,22 @@ export default function ProductQa({ productId }: { productId: string }) {
 
   const mutation = useMutation({
     mutationFn: submitProductQuestion,
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (res?.id) {
+        try {
+          const prev = JSON.parse(localStorage.getItem("np-qa-asked") || "[]");
+          const list = Array.isArray(prev) ? prev : [];
+          localStorage.setItem("np-qa-asked", JSON.stringify([{ id: res.id }, ...list.filter((x) => (x?.id || x) !== res.id)].slice(0, 30)));
+        } catch { /* storage unavailable */ }
+        window.dispatchEvent(new Event("np-qa-changed"));
+      }
       setQuestion("");
       setError("");
-      toast.push(t("Question envoyée — notre équipe vous répondra et la publiera ici.", "Question sent — our team will answer and publish it here.", "تم إرسال السؤال — سيرد فريقنا وينشره هنا."));
+      toast.push(t(
+        "Question envoyée ! Vous recevrez une notification sur ce site dès notre réponse (ou suivez-la avec votre téléphone).",
+        "Question sent! You'll get a notification on this site when we answer (or check anytime with your phone number).",
+        "تم إرسال السؤال! سترى إشعاراً على هذا الموقع فور إجابتنا (أو تحقق برقم هاتفك في أي وقت).",
+      ));
       void queryClient.invalidateQueries({ queryKey: ["product-questions", productId] });
     },
     onError: (err) => setError(errorMessage(err)),
@@ -68,6 +86,63 @@ export default function ProductQa({ productId }: { productId: string }) {
             ))}
           </div>
         )}
+
+        <details style={{ marginBottom: 16 }}>
+          <summary className="link" style={{ cursor: "pointer" }}>
+            {t("Consulter mes questions et réponses par téléphone", "Check my questions & answers by phone", "الاطلاع على أسئلتي وأجوبتي برقم الهاتف")}
+          </summary>
+          <form
+            className="row wrap"
+            style={{ marginTop: 10, gap: 8 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setLookupError("");
+              setLookupBusy(true);
+              try {
+                setLookupItems(await fetchMyQuestionsByPhone(lookupPhone));
+              } catch (err) {
+                setLookupError(errorMessage(err));
+                setLookupItems(null);
+              } finally {
+                setLookupBusy(false);
+              }
+            }}
+          >
+            <input
+              dir="ltr"
+              inputMode="tel"
+              value={lookupPhone}
+              onChange={(e) => setLookupPhone(e.target.value)}
+              placeholder="0550 12 34 56"
+              aria-label={t("Téléphone utilisé pour la question", "Phone used when asking", "رقم الهاتف المستخدم عند السؤال")}
+              maxLength={20}
+              style={{ flex: 1, minWidth: 180 }}
+            />
+            <button type="submit" className="chip" disabled={lookupBusy}>
+              {lookupBusy ? t("Recherche…", "Checking…", "جارٍ البحث…") : t("Voir mes réponses", "Find answers", "عرض أجوبتي")}
+            </button>
+          </form>
+          {lookupError && <p className="form-error" style={{ color: "#d33", marginTop: 8 }}>{lookupError}</p>}
+          {lookupItems !== null && (
+            <div className="stack" style={{ display: "grid", gap: 10, marginTop: 10 }}>
+              {lookupItems.length === 0 ? (
+                <p className="soft-text" style={{ margin: 0 }}>{t("Aucune question trouvée pour ce numéro.", "No questions found for this number.", "لا توجد أسئلة لهذا الرقم.")}</p>
+              ) : (
+                lookupItems.map((q) => (
+                  <div key={q.id} className="soft" style={{ padding: 10, borderRadius: 10 }}>
+                    <Link to={to(`/product/${q.product_slug}`)} className="link" style={{ fontSize: 12 }}>{q.product_name}</Link>
+                    <p style={{ margin: "4px 0" }}><b>{t("Q :", "Q:", "س:")}</b> {q.question}</p>
+                    {q.answer ? (
+                      <p style={{ margin: 0, fontSize: 14 }}><b>{t("R :", "A:", "ج:")}</b> {q.answer}</p>
+                    ) : (
+                      <small className="soft-text">{t("En attente de réponse de notre équipe.", "Awaiting our team's answer.", "في انتظار إجابة فريقنا.")}</small>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </details>
 
         <form className="stack" onSubmit={submit} style={{ display: "grid", gap: 10, marginTop: 14 }}>
           <b style={{ fontSize: 14 }}>{t("Poser une question", "Ask a question", "اطرح سؤالاً")}</b>

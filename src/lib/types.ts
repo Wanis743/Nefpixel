@@ -55,6 +55,48 @@ export interface Brand {
   updatedAt: string;
 }
 
+export interface ProductVariant {
+  id: string;
+  productId: string;
+  label: string;
+  options: Record<string, string>;
+  sku: string;
+  barcode: string;
+  gtin: string;
+  price: number;
+  compareAtPrice: number | null;
+  costPrice?: number;
+  stock: number;
+  imageUrl: string | null;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export interface PriceTier {
+  minQty: number;
+  unitPrice: number;
+}
+
+export interface BundleComponentInfo {
+  productId: string;
+  quantity: number;
+  name?: string;
+  sku?: string;
+  price?: number;
+  stock?: number;
+  imageUrl?: string | null;
+}
+
+export interface MarketingConfig {
+  metaPixelId: string;
+  metaCapiEnabled: boolean;
+  ga4Id: string;
+  googleAdsId: string;
+  googleAdsPurchaseLabel: string;
+  tiktokPixelId: string;
+  snapchatPixelId: string;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -70,6 +112,13 @@ export interface Product {
   preorderEnabled: boolean;
   preorderEtaDays: number;
   preorderDeposit: number;
+  gtin: string;
+  mpn: string;
+  barcode: string;
+  isBundle: boolean;
+  variants: ProductVariant[];
+  priceTiers: PriceTier[];
+  bundleItems: BundleComponentInfo[];
   price: number;
   compareAtPrice: number | null;
   costPrice: number;
@@ -95,6 +144,7 @@ export interface Review {
   rating: number;
   title: string;
   body: string;
+  images: string[];
   status: ReviewStatus;
   isVerified: boolean;
   createdAt: string;
@@ -174,6 +224,13 @@ export interface StoreSettings {
   quoteValidityHours: number;
   nisNumber: string;
   landingConfig: LandingConfig;
+  timbreEnabled: boolean;
+  timbreThreshold: number;
+  timbreRatePercent: number;
+  timbreFixedAmount: number;
+  timbreMaxAmount: number;
+  newsletterDoubleOptIn: boolean;
+  marketingConfig: MarketingConfig;
   updatedAt: string;
 }
 
@@ -277,7 +334,10 @@ export interface Order {
   deliveryFee: number;
   subtotal: number;
   discountTotal: number;
+  timbreAmount: number;
+  refundedAmount: number;
   total: number;
+  isPos: boolean;
   promoCode: string | null;
   promotionId: string | null;
   invoiceNumber: string | null;
@@ -333,6 +393,9 @@ export interface AdminAuditEntry {
 export interface OrderItem {
   id: number;
   orderId: string;
+  variantId: string | null;
+  variantLabel: string;
+  restockedQty: number;
   productId: string | null;
   productName: string;
   productSku: string;
@@ -405,6 +468,7 @@ export interface Subscriber {
   locale: Lang;
   source: string;
   status: SubscriberStatus;
+  confirmed?: boolean;
   createdAt: string;
   unsubscribedAt: string | null;
 }
@@ -453,6 +517,8 @@ export interface TrackedOrder {
   subtotal: number;
   discountTotal: number;
   deliveryFee: number;
+  timbreAmount?: number;
+  refundedAmount?: number;
   total: number;
   promoCode: string | null;
   invoiceNumber?: string;
@@ -469,6 +535,7 @@ export interface TrackedOrder {
     product_id?: string;
     product_name: string;
     product_brand: string;
+    variant_label?: string;
     image_url: string | null;
     unit_price: number;
     quantity: number;
@@ -496,10 +563,12 @@ export interface PlaceOrderResult {
   subtotal: number;
   discountTotal: number;
   deliveryFee: number;
+  timbreAmount?: number;
   total: number;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  capiEventId?: string;
   createdAt: string;
 }
 
@@ -511,4 +580,285 @@ export interface RmaTicket {
   status: string;
   customerNote: string;
   createdAt: string;
+}
+
+export interface StorefrontCapabilities {
+  extendedCatalog: boolean;
+  photoReviews: boolean;
+  timbre: boolean;
+  newsletterCampaigns: boolean;
+}
+
+export interface SerialUnit {
+  id: string;
+  product_id: string;
+  variant_id: string | null;
+  serial_number: string;
+  status: "in_stock" | "sold" | "in_rma" | "returned" | "scrapped";
+  order_id: string | null;
+  order_item_id: number | null;
+  order_number: string | null;
+  customer_phone: string;
+  sold_at: string | null;
+  warranty_months: number;
+  warranty_expires_at: string | null;
+  rma_id: string | null;
+  notes: string;
+  created_at: string;
+  product_name: string;
+  sku: string;
+  variant_label: string;
+}
+
+export interface SerialWarrantyResult {
+  found: boolean;
+  serial_number: string;
+  product_name: string;
+  sku: string;
+  brand: string;
+  order_number: string;
+  purchased_at: string;
+  warranty_months: number;
+  warranty_expires_at: string | null;
+  warranty_status: "active" | "expired" | "in_rma" | "none";
+  unit_status: string;
+  rma: { reference: string; status: string; customer_note: string } | null;
+}
+
+export interface PosShiftSummary {
+  orders_count: number;
+  cash_sales: number;
+  card_cib_sales: number;
+  edahabia_sales: number;
+  transfer_sales: number;
+  total_sales: number;
+  cash_refunds: number;
+  expected_cash: number;
+}
+
+export interface PosShiftRow {
+  id: string;
+  opened_by: string | null;
+  opened_at: string;
+  opening_float: number;
+  status: "open" | "closed";
+  closed_by: string | null;
+  closed_at: string | null;
+  expected_cash: number | null;
+  counted_cash: number | null;
+  variance: number | null;
+  notes: string;
+}
+
+export interface PosShiftState {
+  open: boolean;
+  shift: PosShiftRow | null;
+  summary: PosShiftSummary | null;
+}
+
+export interface PosScanResult {
+  product_id: string;
+  variant_id: string | null;
+  variant_label: string;
+  product_name: string;
+  brand_name: string;
+  image_url: string | null;
+  sku: string;
+  price: number;
+  stock: number;
+  preorder_enabled: boolean;
+  exact_code_match: boolean;
+}
+
+export interface PurchaseOrderSummary {
+  id: string;
+  po_number: string;
+  supplier_id: string;
+  supplier_name: string;
+  status: "draft" | "ordered" | "partially_received" | "received" | "cancelled";
+  currency: "DZD" | "USD" | "EUR";
+  exchange_rate: number;
+  shipping_cost: number;
+  other_costs: number;
+  expected_date: string | null;
+  supplier_invoice_ref: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+  ordered_at: string | null;
+  received_at: string | null;
+  ordered_units: number;
+  received_units: number;
+  total_goods: number;
+  total_goods_dzd: number;
+  match_status: "cancelled" | "missing_invoice" | "matched" | "open";
+}
+
+export interface PurchaseOrderItemRow {
+  id: number;
+  po_id: string;
+  product_id: string;
+  variant_id: string | null;
+  quantity_ordered: number;
+  quantity_received: number;
+  unit_cost: number;
+  received_cost_dzd: number;
+  product_name: string;
+  product_sku: string;
+  variant_label: string;
+  current_stock: number;
+  current_cost_price: number;
+  warranty_months: number;
+}
+
+export interface PurchaseOrderDetail {
+  po: PurchaseOrderSummary & Record<string, unknown>;
+  items: PurchaseOrderItemRow[];
+}
+
+export interface CostHistoryRow {
+  id: number;
+  product_id: string;
+  variant_id: string | null;
+  old_cost: number;
+  new_cost: number;
+  currency: string;
+  exchange_rate: number;
+  source: string;
+  reference: string;
+  po_id: string | null;
+  created_at: string;
+  variant_label: string | null;
+}
+
+export interface CreditNoteSummary {
+  id: string;
+  credit_note_number: string;
+  order_id: string;
+  order_number: string;
+  amount_ttc: number;
+  tax_base: number;
+  tax_amount: number;
+  timbre_amount: number;
+  reason: string;
+  restock: boolean;
+  created_at: string;
+}
+
+export interface DeliveryAnalytics {
+  days: number;
+  summary: {
+    total_orders: number;
+    confirmed_orders: number;
+    pending_orders: number;
+    shipped_orders: number;
+    delivered_orders: number;
+    returned_orders: number;
+    cancelled_orders: number;
+    confirmation_rate_pct: number;
+    delivery_success_rate_pct: number;
+    return_rate_pct: number;
+    avg_delivery_days: number;
+    unremitted_cod_total: number;
+    unremitted_cod_orders: number;
+  };
+  by_carrier: {
+    carrier: string; orders: number; shipped: number; delivered: number; returned: number; in_transit: number;
+    success_rate_pct: number; return_rate_pct: number; avg_delivery_days: number; unremitted_cod: number;
+  }[];
+  by_wilaya: {
+    wilaya_code: string; wilaya_name: string; orders: number; confirmed: number; cancelled: number;
+    delivered: number; returned: number; cancel_rate_pct: number; return_rate_pct: number;
+  }[];
+  risk_breakdown: { level: string; orders: number; confirmed_pct: number; cancelled_pct: number }[];
+}
+
+export interface SearchAnalytics {
+  total_searches: number;
+  zero_result_searches: number;
+  top_zero_queries: { query: string; normalized: string; hits: number; last_at: string }[];
+  top_queries: { query: string; normalized: string; hits: number; avg_results: number }[];
+}
+
+export interface NewsletterCampaign {
+  id: string;
+  title: string;
+  subjects: Record<string, string>;
+  bodies: Record<string, string>;
+  cta_labels: Record<string, string>;
+  cta_url: string;
+  segment: { locale?: string; source?: string };
+  status: "draft" | "scheduled" | "sending" | "sent" | "cancelled";
+  scheduled_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  total_recipients: number;
+  sent_count: number;
+  failed_count: number;
+  mode: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailSettings {
+  enabled: boolean;
+  has_api_key: boolean;
+  from_email: string;
+  from_name: string;
+  reply_to: string;
+  site_origin: string;
+  mode: "log" | "live";
+  double_opt_in: boolean;
+}
+
+export interface IntegrationStatus {
+  marketing_config: Record<string, unknown>;
+  has_capi_token: boolean;
+  internal_secret_configured: boolean;
+  capi_last_status?: { event: string; success: boolean; detail: string; at: string } | null;
+}
+
+export interface ClientErrorLog {
+  id: number;
+  fingerprint: string;
+  message: string;
+  stack: string;
+  route: string;
+  release: string;
+  kind: string;
+  occurrences: number;
+  resolved: boolean;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface SystemHealth {
+  checked_at: string;
+  postgres_version: string;
+  products_count: number;
+  orders_total: number;
+  pending_orders: number;
+  active_serials_in_stock: number;
+  open_purchase_orders: number;
+  unresolved_errors: number;
+  last_backup: { created_at: string; status: string; file_name: string; size_bytes: number; tables_count: number; total_rows: number } | null;
+  email_mode: "log" | "live";
+  capi_enabled: boolean;
+  has_capi_token: boolean;
+  scheduled_campaigns: number;
+  sending_campaigns: number;
+  cron_scheduled: boolean;
+  schema_features: Record<string, boolean>;
+}
+
+export interface PublicQuestionItem {
+  id: string;
+  product_id?: string;
+  product_slug: string;
+  product_name: string;
+  question: string;
+  answer: string;
+  status: string;
+  answered_at: string | null;
+  created_at: string;
 }

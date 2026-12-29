@@ -8,3 +8,11 @@ verify_jwt = true
 [functions.order-notify]
 # Authenticated by the shared x-webhook-secret header inside the function (called via pg_net).
 verify_jwt = false
+
+[functions.newsletter-send]
+# Staff manager JWT verified against GoTrue + profiles inside the function; internal cron/confirm calls use x-internal-secret.
+verify_jwt = false
+
+[functions.capi-events]
+# Anonymous browser events rate-limited per IP in Postgres; server Purchase calls require x-internal-secret.
+verify_jwt = false

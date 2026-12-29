@@ -63,6 +63,21 @@ import type {
   SubscriberStatus,
   UseCase,
   Wilaya,
+  ClientErrorLog,
+  CostHistoryRow,
+  CreditNoteSummary,
+  DeliveryAnalytics,
+  EmailSettings,
+  IntegrationStatus,
+  NewsletterCampaign,
+  PosScanResult,
+  PosShiftState,
+  PriceTier,
+  PurchaseOrderDetail,
+  PurchaseOrderSummary,
+  SearchAnalytics,
+  SerialUnit,
+  SystemHealth,
 } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -359,6 +374,9 @@ export interface ProductInput {
   isNew: boolean;
   warrantyMonths: number;
   sortOrder: number;
+  gtin?: string;
+  mpn?: string;
+  barcode?: string;
 }
 
 function imageUrlOrNull(value: string | null | undefined, label: string): string | null {
@@ -400,15 +418,28 @@ function productPayload(input: ProductInput) {
     is_new: input.isNew,
     warranty_months: input.warrantyMonths,
     sort_order: input.sortOrder,
+    ...(input.gtin !== undefined ? { gtin: input.gtin.trim() || null } : {}),
+    ...(input.mpn !== undefined ? { mpn: input.mpn.trim() } : {}),
+    ...(input.barcode !== undefined ? { barcode: input.barcode.trim() } : {}),
   };
 }
 
 export async function saveProduct(input: ProductInput, id?: string): Promise<Product> {
   const sb = requireSupabase();
   const payload = productPayload(input);
-  const res = id
+  let res = id
     ? await sb.from("products").update(payload).eq("id", id).select("*")
     : await sb.from("products").insert({ ...payload, stock: input.stock }).select("*");
+  if (res.error && /column|schema cache|PGRST204|42703/i.test(res.error.message) && ("gtin" in payload || "mpn" in payload || "barcode" in payload)) {
+    // Pre-migration database (before catalog_variants_bundles_tiers applied): retry without new identifier columns.
+    const fallback = { ...payload } as Record<string, unknown>;
+    delete fallback.gtin;
+    delete fallback.mpn;
+    delete fallback.barcode;
+    res = id
+      ? await sb.from("products").update(fallback as unknown as typeof payload).eq("id", id).select("*")
+      : await sb.from("products").insert({ ...fallback, stock: input.stock } as unknown as typeof payload).select("*");
+  }
   if (res.error) throw new Error(res.error.message);
   const row = unwrap(res)[0];
   if (!row) throw new Error("Product could not be saved. Check your permissions.");
@@ -816,47 +847,65 @@ export interface SettingsInput {
   taxRatePercent: number;
   quoteValidityHours: number;
   nisNumber: string;
+  timbreEnabled?: boolean;
+  timbreThreshold?: number;
+  timbreRatePercent?: number;
+  timbreFixedAmount?: number;
+  timbreMaxAmount?: number;
 }
 
 export async function saveSettings(input: SettingsInput): Promise<StoreSettings> {
-  const res = await requireSupabase()
-    .from("store_settings")
-    .update({
-      store_name: input.storeName.trim(),
-      logo_url: imageUrlOrNull(input.logoUrl, "store logo") ?? "",
-      tagline: input.tagline,
-      contact_email: input.contactEmail.trim(),
-      contact_phone: input.contactPhone.trim(),
-      whatsapp: input.whatsapp.trim(),
-      instagram: input.instagram.trim(),
-      facebook: input.facebook.trim(),
-      currency: input.currency.trim().toUpperCase() || "DZD",
-      free_shipping_threshold: input.freeShippingThreshold,
-      cod_enabled: input.codEnabled,
-      cib_enabled: input.cibEnabled,
-      edahabia_enabled: input.edahabiaEnabled,
-      bank_transfer_enabled: input.bankTransferEnabled,
-      announcement: input.announcement,
-      announcement_active: input.announcementActive,
-      legal_name: input.legalName.trim(),
-      legal_email: input.legalEmail.trim(),
-      legal_phone: input.legalPhone.trim(),
-      address: input.address.trim(),
-      rc_number: input.rcNumber.trim(),
-      nif_number: input.nifNumber.trim(),
-      ai_number: input.aiNumber.trim(),
-      support_hours: input.supportHours.trim(),
-      default_lang: input.defaultLang,
-      pending_order_expiry_hours: input.pendingOrderExpiryHours,
-      pickup_enabled: input.pickupEnabled,
-      pickup_instructions: input.pickupInstructions.trim(),
-      tax_enabled: input.taxEnabled,
-      tax_rate_percent: input.taxRatePercent,
-      quote_validity_hours: input.quoteValidityHours,
-      nis_number: input.nisNumber.trim(),
-    })
-    .eq("id", 1)
-    .select("*");
+  const basePayload = {
+    store_name: input.storeName.trim(),
+    logo_url: imageUrlOrNull(input.logoUrl, "store logo") ?? "",
+    tagline: input.tagline,
+    contact_email: input.contactEmail.trim(),
+    contact_phone: input.contactPhone.trim(),
+    whatsapp: input.whatsapp.trim(),
+    instagram: input.instagram.trim(),
+    facebook: input.facebook.trim(),
+    currency: input.currency.trim().toUpperCase() || "DZD",
+    free_shipping_threshold: input.freeShippingThreshold,
+    cod_enabled: input.codEnabled,
+    cib_enabled: input.cibEnabled,
+    edahabia_enabled: input.edahabiaEnabled,
+    bank_transfer_enabled: input.bankTransferEnabled,
+    announcement: input.announcement,
+    announcement_active: input.announcementActive,
+    legal_name: input.legalName.trim(),
+    legal_email: input.legalEmail.trim(),
+    legal_phone: input.legalPhone.trim(),
+    address: input.address.trim(),
+    rc_number: input.rcNumber.trim(),
+    nif_number: input.nifNumber.trim(),
+    ai_number: input.aiNumber.trim(),
+    support_hours: input.supportHours.trim(),
+    default_lang: input.defaultLang,
+    pending_order_expiry_hours: input.pendingOrderExpiryHours,
+    pickup_enabled: input.pickupEnabled,
+    pickup_instructions: input.pickupInstructions.trim(),
+    tax_enabled: input.taxEnabled,
+    tax_rate_percent: input.taxRatePercent,
+    quote_validity_hours: input.quoteValidityHours,
+    nis_number: input.nisNumber.trim(),
+  };
+  const withTimbre =
+    input.timbreEnabled !== undefined
+      ? {
+          ...basePayload,
+          timbre_enabled: Boolean(input.timbreEnabled),
+          timbre_threshold: Math.max(0, Number(input.timbreThreshold ?? 0)),
+          timbre_rate_percent: Math.max(0, Number(input.timbreRatePercent ?? 0)),
+          timbre_fixed_amount: Math.max(0, Number(input.timbreFixedAmount ?? 0)),
+          timbre_max_amount: Math.max(0, Number(input.timbreMaxAmount ?? 0)),
+        }
+      : basePayload;
+
+  let res = await requireSupabase().from("store_settings").update(withTimbre).eq("id", 1).select("*");
+  if (res.error && withTimbre !== basePayload && /column|schema cache|PGRST204|42703/i.test(res.error.message)) {
+    // Pre-migration database: persist base settings cleanly and leave timbre defaults untouched.
+    res = await requireSupabase().from("store_settings").update(basePayload).eq("id", 1).select("*");
+  }
   if (res.error) throw new Error(res.error.message);
   const row = unwrap(res)[0];
   if (!row) throw new Error("Settings could not be saved.");
@@ -1391,4 +1440,527 @@ export async function recordRemittanceReceipt(input: { id: string; receivedAmoun
 export async function cancelRemittanceBatch(id: string): Promise<void> {
   const { error } = await requireSupabase().rpc("admin_cancel_remittance", { p_remittance_id: id });
   if (error) throw new Error(error.message);
+}
+
+/* ============================================================================
+ * Platform rollout additions — variants, tiers, bundles, bulk ops, serials,
+ * POS shifts, purchase orders, credit notes, analytics, newsletter campaigns,
+ * marketing/CAPI, system health.
+ * ==========================================================================*/
+
+function unwrapRpc<T>(data: unknown, error: { message: string } | null): T {
+  if (error) throw new Error(error.message);
+  return data as T;
+}
+
+export interface VariantDraftInput {
+  id?: string;
+  label: string;
+  options?: Record<string, string>;
+  sku: string;
+  barcode?: string;
+  gtin?: string;
+  price: number;
+  compareAtPrice?: number | null;
+  costPrice?: number;
+  stock: number;
+  imageUrl?: string | null;
+  sortOrder?: number;
+  isActive: boolean;
+}
+
+function mapVariantRow(r: Record<string, unknown>): import("./types").ProductVariant {
+  return {
+    id: String(r.id),
+    productId: String(r.product_id),
+    label: String(r.label || ""),
+    options: (r.options && typeof r.options === "object" ? r.options : {}) as Record<string, string>,
+    sku: String(r.sku || ""),
+    barcode: String(r.barcode || ""),
+    gtin: String(r.gtin || ""),
+    price: Number(r.price) || 0,
+    compareAtPrice: r.compare_at_price !== null && r.compare_at_price !== undefined ? Number(r.compare_at_price) : null,
+    costPrice: r.cost_price !== undefined ? Number(r.cost_price) || 0 : undefined,
+    stock: Number(r.stock) || 0,
+    imageUrl: r.image_url ? String(r.image_url) : null,
+    sortOrder: Number(r.sort_order) || 0,
+    isActive: r.is_active !== false,
+  };
+}
+
+export async function listProductVariants(productId: string): Promise<import("./types").ProductVariant[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_product_variants", { p_product_id: productId });
+  if (error) {
+    // Fallback to direct table select (works even before RPC schema cache refresh).
+    const q = await requireSupabase().from("product_variants").select("*").eq("product_id", productId).order("sort_order");
+    if (q.error) throw new Error(error.message);
+    return ((q.data || []) as Record<string, unknown>[]).map(mapVariantRow);
+  }
+  return (Array.isArray(data) ? (data as Record<string, unknown>[]) : []).map(mapVariantRow);
+}
+
+export async function saveProductVariants(productId: string, variants: VariantDraftInput[]): Promise<{ stock: number; variants: import("./types").ProductVariant[] }> {
+  const payload = variants.map((v, i) => ({
+    ...(v.id ? { id: v.id } : {}),
+    label: v.label,
+    options: v.options || {},
+    sku: v.sku,
+    barcode: v.barcode || "",
+    gtin: v.gtin || "",
+    price: v.price,
+    compare_at_price: v.compareAtPrice ?? null,
+    cost_price: v.costPrice ?? 0,
+    stock: Math.max(0, Math.floor(v.stock || 0)),
+    image_url: v.imageUrl || null,
+    sort_order: v.sortOrder ?? i,
+    is_active: v.isActive,
+  }));
+  const { data, error } = await requireSupabase().rpc("admin_save_product_variants", {
+    p_product_id: productId,
+    p_variants: payload,
+  });
+  const r = unwrapRpc<Record<string, unknown>>(data, error);
+  return {
+    stock: Number(r.stock || 0),
+    variants: (Array.isArray(r.variants) ? (r.variants as Record<string, unknown>[]) : []).map(mapVariantRow),
+  };
+}
+
+export async function listPriceTiers(productId: string): Promise<PriceTier[]> {
+  const { data, error } = await requireSupabase()
+    .from("product_price_tiers")
+    .select("min_qty,unit_price")
+    .eq("product_id", productId)
+    .order("min_qty", { ascending: true });
+  if (error) throw new Error(error.message);
+  return ((data || []) as Record<string, unknown>[]).map((r) => ({ minQty: Number(r.min_qty), unitPrice: Number(r.unit_price) }));
+}
+
+export async function savePriceTiers(productId: string, tiers: PriceTier[]): Promise<PriceTier[]> {
+  const payload = tiers.map((t) => ({ min_qty: Math.round(t.minQty), unit_price: Math.round(t.unitPrice * 100) / 100 }));
+  const { data, error } = await requireSupabase().rpc("admin_save_price_tiers", { p_product_id: productId, p_tiers: payload });
+  const rows = unwrapRpc<Record<string, unknown>[]>(data, error) || [];
+  return rows.map((r) => ({ minQty: Number(r.min_qty), unitPrice: Number(r.unit_price) }));
+}
+
+export async function listBundleItems(productId: string): Promise<{ product_id: string; quantity: number }[]> {
+  const { data, error } = await requireSupabase()
+    .from("product_bundle_items")
+    .select("component_product_id,quantity")
+    .eq("bundle_product_id", productId);
+  if (error) throw new Error(error.message);
+  return ((data || []) as Record<string, unknown>[]).map((r) => ({ product_id: String(r.component_product_id), quantity: Number(r.quantity) || 1 }));
+}
+
+export async function saveBundleItems(
+  productId: string,
+  items: { product_id: string; quantity: number }[],
+  isBundle: boolean,
+): Promise<{ isBundle: boolean; stock: number }> {
+  const { data, error } = await requireSupabase().rpc("admin_save_bundle_items", {
+    p_product_id: productId,
+    p_items: items,
+    p_is_bundle: isBundle,
+  });
+  const r = unwrapRpc<Record<string, unknown>>(data, error);
+  return { isBundle: Boolean(r.is_bundle), stock: Number(r.stock || 0) };
+}
+
+/* Bulk catalog operations */
+export async function bulkUpdateProducts(ids: string[], patch: Record<string, unknown>): Promise<number> {
+  const { data, error } = await requireSupabase().rpc("admin_bulk_update_products", { p_ids: ids, p_patch: patch });
+  return Number(unwrapRpc<Record<string, unknown>>(data, error).updated || 0);
+}
+
+export async function bulkAdjustStock(
+  adjustments: { product_id: string; variant_id?: string | null; delta?: number; set_to?: number }[],
+  reason = "correction",
+  note = "",
+): Promise<number> {
+  const { data, error } = await requireSupabase().rpc("admin_bulk_adjust_stock", {
+    p_adjustments: adjustments,
+    p_reason: reason,
+    p_note: note,
+  });
+  return Number(unwrapRpc<Record<string, unknown>>(data, error).adjusted || 0);
+}
+
+export interface ImportProductsResult {
+  ok: boolean;
+  total: number;
+  created: number;
+  updated: number;
+  failed: number;
+  errors: { row: number; sku: string; message: string }[];
+}
+
+export async function importProductsCsv(rows: Record<string, unknown>[]): Promise<ImportProductsResult> {
+  const { data, error } = await requireSupabase().rpc("admin_import_products", { p_rows: rows });
+  return unwrapRpc<ImportProductsResult>(data, error);
+}
+
+/* Serial units */
+export async function receiveSerials(input: {
+  productId: string;
+  variantId?: string | null;
+  serials: string[];
+  adjustStock: boolean;
+  note?: string;
+}): Promise<{ added: number; stock: number }> {
+  const { data, error } = await requireSupabase().rpc("admin_receive_serials", {
+    p_product_id: input.productId,
+    p_variant_id: input.variantId || null,
+    p_serials: input.serials,
+    p_adjust_stock: input.adjustStock,
+    p_note: input.note || "",
+  });
+  const r = unwrapRpc<Record<string, unknown>>(data, error);
+  return { added: Number(r.added || 0), stock: Number(r.stock || 0) };
+}
+
+export async function listSerialUnits(params: { search?: string; status?: string; productId?: string | null; limit?: number } = {}): Promise<SerialUnit[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_serial_units", {
+    p_search: params.search || "",
+    p_status: params.status || "",
+    p_product_id: params.productId || null,
+    p_limit: params.limit ?? 200,
+  });
+  const rows = unwrapRpc<Record<string, unknown>[]>(data, error) || [];
+  return rows.map((r) => ({
+    id: String(r.id),
+    product_id: String(r.product_id),
+    variant_id: r.variant_id ? String(r.variant_id) : null,
+    serial_number: String(r.serial_number || ""),
+    status: (r.status || "in_stock") as SerialUnit["status"],
+    order_id: r.order_id ? String(r.order_id) : null,
+    order_item_id: r.order_item_id != null ? Number(r.order_item_id) : null,
+    order_number: r.order_number ? String(r.order_number) : null,
+    customer_phone: String(r.customer_phone || ""),
+    sold_at: r.sold_at ? String(r.sold_at) : null,
+    warranty_months: Number(r.warranty_months || 0),
+    warranty_expires_at: r.warranty_expires_at ? String(r.warranty_expires_at) : null,
+    rma_id: r.rma_id ? String(r.rma_id) : null,
+    notes: String(r.notes || ""),
+    created_at: String(r.created_at || ""),
+    product_name: String(r.product_name || ""),
+    sku: String(r.sku || ""),
+    variant_label: String(r.variant_label || ""),
+  }));
+}
+
+/* POS counter & shifts */
+export async function posGetCurrentShift(): Promise<PosShiftState> {
+  const { data, error } = await requireSupabase().rpc("admin_get_current_shift");
+  return unwrapRpc<PosShiftState>(data, error);
+}
+
+export async function posOpenShift(openingFloat: number): Promise<PosShiftState> {
+  const { data, error } = await requireSupabase().rpc("admin_open_shift", { p_opening_float: openingFloat });
+  return unwrapRpc<PosShiftState>(data, error);
+}
+
+export async function posCloseShift(shiftId: string, countedCash: number, notes = ""): Promise<PosShiftState> {
+  const { data, error } = await requireSupabase().rpc("admin_close_shift", {
+    p_shift_id: shiftId,
+    p_counted_cash: countedCash,
+    p_notes: notes,
+  });
+  return unwrapRpc<PosShiftState>(data, error);
+}
+
+export async function posScan(code: string): Promise<PosScanResult[]> {
+  const { data, error } = await requireSupabase().rpc("admin_pos_scan", { p_code: code });
+  const rows = unwrapRpc<Record<string, unknown>[]>(data, error) || [];
+  return rows.map((r) => ({
+    product_id: String(r.product_id),
+    variant_id: r.variant_id ? String(r.variant_id) : null,
+    variant_label: String(r.variant_label || ""),
+    product_name: String(r.product_name || ""),
+    brand_name: String(r.brand_name || ""),
+    image_url: r.image_url ? String(r.image_url) : null,
+    sku: String(r.sku || ""),
+    price: Number(r.price || 0),
+    stock: Number(r.stock || 0),
+    preorder_enabled: Boolean(r.preorder_enabled),
+    exact_code_match: Boolean(r.exact_code_match),
+  }));
+}
+
+export async function posCreateOrder(order: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { data, error } = await requireSupabase().rpc("admin_pos_create_order", { p_order: order });
+  return unwrapRpc<Record<string, unknown>>(data, error);
+}
+
+export async function adminGetOrderDocumentTyped(orderId: string, docType: "auto" | "invoice" | "quote" | "receipt" = "receipt") {
+  const { data, error } = await requireSupabase().rpc("admin_get_order_document", { p_order_id: orderId, p_doc_type: docType });
+  if (error) throw new Error(error.message);
+  return data as import("./orderDoc").OrderDocument;
+}
+
+/* Purchase orders & cost history */
+export async function listPurchaseOrders(params: { status?: string; supplierId?: string | null; limit?: number } = {}): Promise<PurchaseOrderSummary[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_purchase_orders", {
+    p_status: params.status || "",
+    p_supplier_id: params.supplierId || null,
+    p_limit: params.limit ?? 100,
+  });
+  return (unwrapRpc<PurchaseOrderSummary[]>(data, error) || []);
+}
+
+export async function getPurchaseOrder(id: string): Promise<PurchaseOrderDetail> {
+  const { data, error } = await requireSupabase().rpc("admin_get_purchase_order", { p_po_id: id });
+  return unwrapRpc<PurchaseOrderDetail>(data, error);
+}
+
+export async function savePurchaseOrder(po: Record<string, unknown>): Promise<string> {
+  const { data, error } = await requireSupabase().rpc("admin_save_purchase_order", { p_po: po });
+  if (error) throw new Error(error.message);
+  return String(data);
+}
+
+export async function setPurchaseOrderStatus(id: string, status: "ordered" | "cancelled"): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_set_purchase_order_status", { p_po_id: id, p_status: status });
+  if (error) throw new Error(error.message);
+}
+
+export async function receivePurchaseOrder(
+  poId: string,
+  receipts: { po_item_id: number; qty: number; serials?: string[] }[],
+  costMode: "weighted" | "last" = "weighted",
+): Promise<PurchaseOrderDetail> {
+  const { data, error } = await requireSupabase().rpc("admin_receive_purchase_order", {
+    p_po_id: poId,
+    p_receipts: receipts,
+    p_cost_mode: costMode,
+  });
+  return unwrapRpc<PurchaseOrderDetail>(data, error);
+}
+
+export async function getCostHistory(productId: string, limit = 20): Promise<CostHistoryRow[]> {
+  const { data, error } = await requireSupabase().rpc("admin_get_cost_history", { p_product_id: productId, p_limit: limit });
+  return unwrapRpc<CostHistoryRow[]>(data, error) || [];
+}
+
+/* Credit notes / partial refunds / accounting */
+export async function createCreditNote(input: {
+  orderId: string;
+  amountTtc: number;
+  reason: string;
+  restock: boolean;
+  items?: { order_item_id: number; quantity: number }[];
+}): Promise<import("./orderDoc").OrderDocument> {
+  const { data, error } = await requireSupabase().rpc("admin_create_credit_note", {
+    p_order_id: input.orderId,
+    p_amount_ttc: input.amountTtc,
+    p_reason: input.reason,
+    p_restock: input.restock,
+    p_items: input.items || [],
+  });
+  if (error) throw new Error(error.message);
+  return data as import("./orderDoc").OrderDocument;
+}
+
+export async function listCreditNotes(orderId?: string | null, limit = 100): Promise<CreditNoteSummary[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_credit_notes", {
+    p_order_id: orderId || null,
+    p_limit: limit,
+  });
+  return unwrapRpc<CreditNoteSummary[]>(data, error) || [];
+}
+
+export async function getCreditNoteDocument(creditNoteId: string): Promise<import("./orderDoc").OrderDocument> {
+  const { data, error } = await requireSupabase().rpc("admin_get_credit_note_document", { p_credit_note_id: creditNoteId });
+  if (error) throw new Error(error.message);
+  return data as import("./orderDoc").OrderDocument;
+}
+
+export interface AccountingExport {
+  from: string;
+  to: string;
+  invoices: Record<string, unknown>[];
+  credit_notes: Record<string, unknown>[];
+  expenses: Record<string, unknown>[];
+  summary: Record<string, number>;
+}
+
+export async function runAccountingExport(from: string, to: string): Promise<AccountingExport> {
+  const { data, error } = await requireSupabase().rpc("admin_accounting_export", { p_from: from, p_to: to });
+  return unwrapRpc<AccountingExport>(data, error);
+}
+
+/* Delivery & search analytics */
+export async function getDeliveryAnalytics(days = 30): Promise<DeliveryAnalytics> {
+  const { data, error } = await requireSupabase().rpc("get_delivery_analytics", { p_days: days });
+  return unwrapRpc<DeliveryAnalytics>(data, error);
+}
+
+export async function getSearchAnalytics(days = 30): Promise<SearchAnalytics> {
+  const { data, error } = await requireSupabase().rpc("admin_search_analytics", { p_days: days });
+  return unwrapRpc<SearchAnalytics>(data, error);
+}
+
+/* Newsletter campaigns & email delivery */
+export async function getEmailSettings(): Promise<EmailSettings> {
+  const { data, error } = await requireSupabase().rpc("admin_get_email_settings");
+  return unwrapRpc<EmailSettings>(data, error);
+}
+
+export async function saveEmailSettings(settings: Record<string, unknown>): Promise<EmailSettings> {
+  const { data, error } = await requireSupabase().rpc("admin_save_email_settings", { p_settings: settings });
+  return unwrapRpc<EmailSettings>(data, error);
+}
+
+export async function getSubscriberConfirmLinks(limit = 100): Promise<{ id: string; email: string; confirm_url: string }[]> {
+  const { data, error } = await requireSupabase().rpc("admin_get_subscriber_confirm_links", { p_limit: limit });
+  return unwrapRpc(data, error) || [];
+}
+
+export async function listCampaigns(): Promise<NewsletterCampaign[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_campaigns", { p_limit: 100 });
+  return unwrapRpc<NewsletterCampaign[]>(data, error) || [];
+}
+
+export async function saveCampaign(campaign: Record<string, unknown>): Promise<NewsletterCampaign> {
+  const { data, error } = await requireSupabase().rpc("admin_save_campaign", { p_campaign: campaign });
+  return unwrapRpc<NewsletterCampaign>(data, error);
+}
+
+export async function deleteCampaign(id: string): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_delete_campaign", { p_campaign_id: id });
+  if (error) throw new Error(error.message);
+}
+
+export async function startCampaign(id: string): Promise<{ ok: boolean; mode: string; queued: number; status: string }> {
+  const { data, error } = await requireSupabase().rpc("admin_start_campaign", { p_campaign_id: id });
+  return unwrapRpc(data, error);
+}
+
+export async function cancelCampaign(id: string): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_cancel_campaign", { p_campaign_id: id });
+  if (error) throw new Error(error.message);
+}
+
+export async function countCampaignRecipients(segment: Record<string, unknown>): Promise<number> {
+  const { data, error } = await requireSupabase().rpc("admin_count_campaign_recipients", { p_segment: segment });
+  if (error) throw new Error(error.message);
+  return Number(data || 0);
+}
+
+export interface CampaignDeliveryRow {
+  id: string;
+  email: string;
+  locale: string;
+  subject: string;
+  status: string;
+  attempts: number;
+  error: string;
+  provider_message_id: string;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export async function listCampaignDeliveries(campaignId: string, status = ""): Promise<CampaignDeliveryRow[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_campaign_deliveries", {
+    p_campaign_id: campaignId,
+    p_status: status,
+    p_limit: 200,
+  });
+  return unwrapRpc<CampaignDeliveryRow[]>(data, error) || [];
+}
+
+export interface OutboxEmailRow {
+  id: string;
+  kind: string;
+  campaign_id: string | null;
+  email: string;
+  subject: string;
+  status: string;
+  error: string;
+  body_html: string;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export async function listEmailOutbox(limit = 50): Promise<OutboxEmailRow[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_email_outbox", { p_limit: limit });
+  return unwrapRpc<OutboxEmailRow[]>(data, error) || [];
+}
+
+export async function createTestDelivery(input: { email: string; subject: string; body: string; locale?: string }): Promise<{ id: string }> {
+  const { data, error } = await requireSupabase().rpc("admin_create_test_delivery", {
+    p_email: input.email,
+    p_subject: input.subject,
+    p_body: input.body,
+    p_locale: input.locale || "fr",
+  });
+  const r = unwrapRpc<Record<string, unknown>>(data, error);
+  return { id: String(r.id) };
+}
+
+/** Invokes newsletter-send Edge Function with the signed-in staff JWT (via Supabase client). */
+export async function invokeNewsletterWorker(
+  body: Record<string, unknown>,
+): Promise<{ ok: boolean; mode?: string; done?: boolean; remaining?: number; processed?: number; error?: string }> {
+  const sb = requireSupabase();
+  const { data, error } = await sb.functions.invoke("newsletter-send", { body });
+  if (error) {
+    const msg = error.message || "Newsletter worker invocation failed";
+    throw new Error(msg);
+  }
+  return (data || {}) as { ok: boolean; mode?: string; done?: boolean; remaining?: number; processed?: number; error?: string };
+}
+
+/* Marketing & CAPI settings */
+export async function getIntegrationStatus(): Promise<IntegrationStatus> {
+  const { data, error } = await requireSupabase().rpc("admin_get_integration_status");
+  return unwrapRpc<IntegrationStatus>(data, error);
+}
+
+export async function saveMarketingConfig(
+  config: Record<string, unknown>,
+  opts?: { capiToken?: string; clearCapiToken?: boolean },
+): Promise<{ marketing_config: Record<string, unknown>; has_capi_token: boolean }> {
+  const { data, error } = await requireSupabase().rpc("admin_save_marketing_config", {
+    p_config: config,
+    p_capi_token: opts?.capiToken || null,
+    p_clear_capi_token: Boolean(opts?.clearCapiToken),
+  });
+  return unwrapRpc(data, error);
+}
+
+/* System health & client errors */
+export async function getSystemHealth(): Promise<SystemHealth> {
+  const { data, error } = await requireSupabase().rpc("admin_get_system_health");
+  return unwrapRpc<SystemHealth>(data, error);
+}
+
+export async function listClientErrors(unresolvedOnly = true): Promise<ClientErrorLog[]> {
+  const { data, error } = await requireSupabase().rpc("admin_list_client_errors", {
+    p_unresolved_only: unresolvedOnly,
+    p_limit: 100,
+  });
+  return unwrapRpc<ClientErrorLog[]>(data, error) || [];
+}
+
+export async function resolveClientError(id: number, resolved = true): Promise<void> {
+  const { error } = await requireSupabase().rpc("admin_resolve_client_error", { p_id: id, p_resolved: resolved });
+  if (error) throw new Error(error.message);
+}
+
+/** Review photo URLs map for moderation (optional column, falls back cleanly). */
+export async function fetchReviewImagesMap(): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  try {
+    const rows = await fetchAllRows<Record<string, unknown>>(
+      "product_reviews",
+      (q) => q.select("id,images").order("created_at", { ascending: false }),
+      1000,
+    );
+    for (const r of rows) {
+      if (Array.isArray(r.images)) map.set(String(r.id), r.images.map(String).filter(Boolean).slice(0, 4));
+    }
+  } catch {
+    /* pre-migration environment */
+  }
+  return map;
 }

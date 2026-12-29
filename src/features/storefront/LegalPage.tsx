@@ -116,6 +116,7 @@ function CompanyBlock({ settings, t }: { settings: StoreSettings; t: (fr: string
   );
 }
 
+import { applySeoHead } from "../../lib/seoHead";
 export default function LegalPage() {
   const { slug = "" } = useParams();
   const { t, langKey, settings, legalPages } = useStorefront();
@@ -129,8 +130,8 @@ export default function LegalPage() {
 
   useEffect(() => {
     const title = page ? localized(page.title, langKey) : t("Informations légales", "Legal information", "معلومات قانونية");
-    document.title = `${title} · ${settings.storeName}`;
-  }, [page, langKey, settings.storeName, t]);
+    applySeoHead({ title: `${title} · ${settings.storeName}`, canonicalPath: `/legal/${encodeURIComponent(slug)}`, lang: langKey, noindex: !page && !query.isLoading });
+  }, [page, langKey, settings.storeName, t, slug, query.isLoading]);
 
   if (query.isLoading) {
     return (

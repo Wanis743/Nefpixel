@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Copy,
@@ -23,13 +23,22 @@ import {
   saveBrand,
   saveCategory,
   saveProduct,
+  listProductVariants,
+  listPriceTiers,
+  listBundleItems,
+  saveProductVariants,
+  savePriceTiers,
+  saveBundleItems,
+  type VariantDraftInput,
   type BrandInput,
   type CategoryInput,
   type ProductInput,
 } from "../../../lib/adminApi";
 import { formatMoney, formatNumber, localized, slugify } from "../../../lib/format";
 import { errorMessage } from "../../../lib/supabase";
-import type { Brand, Category, Localized, Product, ProductStatus, UseCase } from "../../../lib/types";
+import type { Brand, Category, Localized, PriceTier, Product, ProductStatus, UseCase } from "../../../lib/types";
+import ProductCommerceEditors from "../components/ProductCommerceEditors";
+import { CatalogBulkBar, CatalogImportModal } from "../components/CatalogBulkTools";
 import { useToast } from "../../../components/Toast";
 import CategoryIcon, { CATEGORY_ICON_KEYS } from "../../../components/CategoryIcon";
 import { Badge, ConfirmDialog, Drawer, EmptyState, ErrorBlock, LoadingBlock, PageHeader, Pagination } from "../ui";
@@ -64,6 +73,16 @@ export default function Catalog() {
   const [page, setPage] = useState(1);
 
   const [productForm, setProductForm] = useState<Product | "new" | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [importOpen, setImportOpen] = useState(false);
+  useEffect(() => {
+    const handler = () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+    };
+    window.addEventListener("np-catalog-bulk-done", handler);
+    return () => window.removeEventListener("np-catalog-bulk-done", handler);
+  }, [queryClient]);
   const [categoryForm, setCategoryForm] = useState<Category | "new" | null>(null);
   const [brandForm, setBrandForm] = useState<Brand | "new" | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ type: Tab; id: string; name: string; note?: string } | null>(null);
@@ -406,6 +425,16 @@ export default function Catalog() {
       </div>
 
       {tab === "products" && (
+        <>
+        <CatalogBulkBar
+          selectedIds={selectedIds}
+          setSelectedIds={setSelectedIds}
+          filteredProducts={filteredProducts}
+          allProducts={productsQuery.data ?? []}
+          categories={categories}
+          brands={brands}
+          onOpenImport={() => setImportOpen(true)}
+        />
         <div className="adm-card adm-table-card">
           {visibleProducts.length === 0 ? (
             <EmptyState
@@ -422,6 +451,17 @@ export default function Catalog() {
               <table className="adm-table">
                 <thead>
                   <tr>
+                    <th style={{ width: 36 }}>
+                      <input
+                        type="checkbox"
+                        aria-label={t("Select page products")}
+                        checked={visibleProducts.length > 0 && visibleProducts.every((p) => selectedIds.includes(p.id))}
+                        onChange={(e) => {
+                          const pageIds = visibleProducts.map((p) => p.id);
+                          setSelectedIds(e.target.checked ? Array.from(new Set([...selectedIds, ...pageIds])) : selectedIds.filter((id) => !pageIds.includes(id)));
+                        }}
+                      />
+                    </th>
                     <th>{t("Product")}</th>
                     <th>{t("SKU")}</th>
                     <th>{t("Category")}</th>
@@ -439,6 +479,14 @@ export default function Catalog() {
                     return (
                       <tr key={product.id}>
                         <td>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${product.name}`}
+                            checked={selectedIds.includes(product.id)}
+                            onChange={(e) => setSelectedIds(e.target.checked ? [...selectedIds, product.id] : selectedIds.filter((id) => id !== product.id))}
+                          />
+                        </td>
+                        <td>
                           <div className="adm-person">
                             <span className="adm-thumb">
                               {product.imageUrl ? <img src={product.imageUrl} alt="" /> : <ImageOff />}
@@ -448,6 +496,7 @@ export default function Catalog() {
                               <small>
                                 {brandById.get(product.brandId)?.name ?? "—"}
                                 {product.gallery.length > 0 ? ` · ${t("{n} gallery", { n: product.gallery.length })}` : ""}
+                                {product.isBundle ? ` · ${t("Bundle")}` : ""}
                               </small>
                             </div>
                           </div>
@@ -516,6 +565,7 @@ export default function Catalog() {
           )}
           <Pagination page={currentPage} pageCount={pageCount} total={filteredProducts.length} onChange={setPage} />
         </div>
+        </>
       )}
 
       {tab === "categories" && (
@@ -658,6 +708,7 @@ export default function Catalog() {
             product={productForm === "new" ? null : productForm}
             categories={categories}
             brands={brands}
+            allProducts={productsQuery.data ?? []}
             onCancel={() => setProductForm(null)}
             onSaved={(saved) => {
               setProductForm(null);
@@ -669,6 +720,17 @@ export default function Catalog() {
           />
         )}
       </Drawer>
+
+      <CatalogImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        brands={brands}
+        categories={categories}
+        onDone={() => {
+          void queryClient.invalidateQueries({ queryKey: ["admin"] });
+          void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+        }}
+      />
 
       <Drawer
         open={Boolean(categoryForm)}
@@ -737,18 +799,28 @@ function ProductForm({
   product,
   categories,
   brands,
+  allProducts,
   onCancel,
   onSaved,
 }: {
   product: Product | null;
   categories: Category[];
   brands: Brand[];
+  allProducts: Product[];
   onCancel: () => void;
   onSaved: (saved: Product | null) => void;
 }) {
   const [name, setName] = useState(product?.name ?? "");
   const [slug, setSlug] = useState(product?.slug ?? "");
   const [sku, setSku] = useState(product?.sku ?? "");
+  const [gtin, setGtin] = useState(product?.gtin ?? "");
+  const [mpn, setMpn] = useState(product?.mpn ?? "");
+  const [barcode, setBarcode] = useState(product?.barcode ?? "");
+  const [variants, setVariants] = useState<VariantDraftInput[]>([]);
+  const [tiers, setTiers] = useState<PriceTier[]>([]);
+  const [isBundle, setIsBundle] = useState(product?.isBundle ?? false);
+  const [bundleItems, setBundleItems] = useState<{ product_id: string; quantity: number }[]>([]);
+  const initialVariantRef = useState<{ had: boolean }>({ had: false })[0];
   const [brandId, setBrandId] = useState(product?.brandId ?? brands[0]?.id ?? "");
   const [categoryId, setCategoryId] = useState(product?.categoryId ?? categories[0]?.id ?? "");
   const [status, setStatus] = useState<ProductStatus>(product?.status ?? "active");
@@ -785,8 +857,51 @@ function ProductForm({
   const [description, setDescription] = useState<Localized>(product?.description ?? { ...EMPTY_LOCALIZED });
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    if (!product?.id) return;
+    let cancelled = false;
+    Promise.all([
+      listProductVariants(product.id).catch(() => []),
+      listPriceTiers(product.id).catch(() => []),
+      listBundleItems(product.id).catch(() => []),
+    ]).then(([vs, ts, bs]) => {
+      if (cancelled) return;
+      const mapped: VariantDraftInput[] = vs.map((v) => ({
+        id: v.id, label: v.label, options: v.options, sku: v.sku, barcode: v.barcode, gtin: v.gtin,
+        price: v.price, compareAtPrice: v.compareAtPrice, costPrice: v.costPrice ?? 0, stock: v.stock,
+        imageUrl: v.imageUrl, sortOrder: v.sortOrder, isActive: v.isActive,
+      }));
+      if (mapped.length) initialVariantRef.had = true;
+      setVariants(mapped);
+      setTiers(ts);
+      setBundleItems(bs);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product?.id]);
+
   const mutation = useMutation({
-    mutationFn: (input: ProductInput) => saveProduct(input, product?.id),
+    mutationFn: async (input: ProductInput) => {
+      const saved = await saveProduct(input, product?.id);
+      // Save child configurations atomically per collection (variants -> tiers -> bundle).
+      const isMissingRpc = (e: unknown) => /PGRST202|does not exist|schema cache|Could not find the function/i.test(errorMessage(e));
+      if (variants.length > 0 || initialVariantRef.had) {
+        await saveProductVariants(saved.id, variants);
+      }
+      if (tiers.length > 0) {
+        await savePriceTiers(saved.id, tiers);
+      }
+      if (isBundle || bundleItems.length > 0) {
+        try {
+          await saveBundleItems(saved.id, bundleItems, isBundle);
+        } catch (e) {
+          if (!isMissingRpc(e)) throw e;
+        }
+      }
+      return saved;
+    },
     onSuccess: (saved) => onSaved(saved),
     onError: (err) => setError(errorMessage(err)),
   });
@@ -804,6 +919,16 @@ function ProductForm({
     if (name.trim().length < 2) return setError(t("Product name is required."));
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.trim())) return setError(t("Slug must use lowercase letters, numbers and hyphens."));
     if (!sku.trim()) return setError(t("SKU is required."));
+    if (gtin.trim() && !/^([0-9]{8}|[0-9]{12,14})$/.test(gtin.trim())) return setError(t("GTIN must be 8 or 12–14 digits."));
+    for (const v of variants) {
+      if (!v.label.trim() || !v.sku.trim()) return setError(t("Every variant needs a label and a SKU."));
+      if (Number(v.price) < 0 || Number(v.stock) < 0) return setError(t("Variant prices and stock must be non-negative."));
+    }
+    for (const tr of tiers) {
+      if (tr.minQty < 2 || (numPrice > 0 && tr.unitPrice >= numPrice)) return setError(t("Each tier needs min qty >= 2 and a unit price below the base price."));
+    }
+    if (isBundle && variants.length > 0) return setError(t("A bundle cannot also have variants. Clear one of them first."));
+    if (isBundle && bundleItems.length === 0) return setError(t("Add at least one component to this bundle."));
     if (!brandId || !categoryId) return setError(t("Choose a brand and a category."));
     if (!Number.isFinite(numPrice) || numPrice <= 0) return setError(t("Price must be greater than zero."));
     if (product && product.price > 0 && numPrice < product.price * 0.5) {
@@ -828,6 +953,9 @@ function ProductForm({
     if (!specs.length) return setError(t("Add at least one specification (one per line)."));
     mutation.mutate({
       sku: sku.trim(),
+      gtin: gtin.trim(),
+      mpn: mpn.trim(),
+      barcode: barcode.trim(),
       slug: slug.trim(),
       name: name.trim(),
       brandId,
@@ -1104,6 +1232,37 @@ function ProductForm({
         </div>
       </div>
 
+      <div className="adm-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginTop: 8 }}>
+        <label className="adm-field">
+          <span>{t("GTIN / EAN-13 (Google Shopping)")}</span>
+          <input value={gtin} onChange={(e) => setGtin(e.target.value.replace(/[^0-9]/g, "").slice(0, 14))} dir="ltr" placeholder="0123456789012" />
+        </label>
+        <label className="adm-field">
+          <span>{t("Barcode (POS scanning)")}</span>
+          <input value={barcode} onChange={(e) => setBarcode(e.target.value.trim().slice(0, 40))} dir="ltr" placeholder="EAN-13 / UPC / internal" />
+        </label>
+        <label className="adm-field">
+          <span>{t("MPN (Manufacturer part no.)")}</span>
+          <input value={mpn} onChange={(e) => setMpn(e.target.value.slice(0, 80))} dir="ltr" placeholder="e.g. 90YV0..." />
+        </label>
+      </div>
+      {variants.length > 0 && (
+        <p className="adm-hint">{t("Stock is computed from active variants (sum = {sum} units). Editing base stock alone is overridden by variants.", { sum: variants.filter((v) => v.isActive).reduce((s, v) => s + (v.stock || 0), 0) })}</p>
+      )}
+      <ProductCommerceEditors
+        productId={product?.id}
+        baseSku={sku}
+        basePrice={price}
+        variants={variants}
+        setVariants={setVariants}
+        tiers={tiers}
+        setTiers={setTiers}
+        isBundle={isBundle}
+        setIsBundle={setIsBundle}
+        bundleItems={bundleItems}
+        setBundleItems={setBundleItems}
+        allProducts={allProducts}
+      />
       {error && (
         <p className="adm-form-error" role="alert">
           {error}

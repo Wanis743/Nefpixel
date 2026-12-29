@@ -7,11 +7,14 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
+import { handleNewsletterSendRequest } from "../supabase/functions/_shared/emailCore.mjs";
+import { handleCapiRequest } from "../supabase/functions/_shared/capiCore.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
 export const LOCAL_ANON_KEY = "nefpixel-local-anon-key";
+export const LOCAL_SERVICE_ROLE_KEY = "nefpixel-local-service-role-key";
 export const LOCAL_ADMIN_EMAIL = process.env.NEFPIXEL_LOCAL_ADMIN_EMAIL || "admin@nefpixel.dz";
 export const LOCAL_ADMIN_PASSWORD = process.env.NEFPIXEL_LOCAL_ADMIN_PASSWORD || "NefpixelAdmin!2026";
 const JWT_SECRET = "nefpixel-local-dev-jwt-secret-not-for-production";
@@ -27,7 +30,7 @@ const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const loginFailures = new Map();
 const CORS_HEADERS = {
   "access-control-allow-headers":
-    "authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, x-client-info, x-retry-count, range, x-upsert, cache-control, x-supabase-api-version, x-region, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
+    "authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, x-client-info, x-retry-count, range, x-upsert, cache-control, x-supabase-api-version, x-region, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version, x-internal-secret, x-webhook-secret",
   "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD",
   "access-control-expose-headers": "content-range, content-profile",
   vary: "Origin",
@@ -547,6 +550,9 @@ export async function startLocalSupabase(options = {}) {
     const ip = clientIp(req);
     const header = req.headers.authorization || "";
     const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+    if (token === LOCAL_SERVICE_ROLE_KEY || req.headers.apikey === LOCAL_SERVICE_ROLE_KEY) {
+      return { role: "service_role", sub: null, email: null, aal: "aal2", ip };
+    }
     if (!token || token === LOCAL_ANON_KEY) return { role: "anon", sub: null, email: null, ip };
     const payload = verifyToken(token);
     if (!payload || payload.typ !== "access") {
@@ -556,8 +562,9 @@ export async function startLocalSupabase(options = {}) {
   }
 
   async function withRole(ctx, fn) {
+    const pgRole = ctx.role === "service_role" ? "service_role" : ctx.role === "authenticated" ? "authenticated" : "anon";
     return db.transaction(async (tx) => {
-      await tx.exec(`set local role ${ctx.role === "authenticated" ? "authenticated" : "anon"}`);
+      await tx.exec(`set local role ${pgRole}`);
       await tx.query("select set_config('request.jwt.claims', $1, true)", [
         JSON.stringify({ sub: ctx.sub, email: ctx.email, role: ctx.role, aud: ctx.role, aal: ctx.aal || "aal1" }),
       ]);
@@ -711,29 +718,104 @@ export async function startLocalSupabase(options = {}) {
     return sendJson(res, 404, { code: 404, message: "Auth endpoint not found" });
   }
 
-  async function handleRpc(req, res, url, name) {
-    const ctx = authContext(req, url);
+  async function runRpcDirect(ctx, name, body = {}) {
     const meta = await getFunctionMeta(name);
     if (!meta) throw new HttpError(404, "PGRST202", `Could not find the function public.${name}`);
-    const body = (await jsonBody(req)) || {};
     const params = [];
     const args = [];
-    if (process.env.DEBUG_LOCAL) console.log("[rpc]", name, "arguments:", Object.keys(body).sort().join(", "));
     (meta.proargnames || []).forEach((argName, index) => {
       if (!(argName in body) || body[argName] === undefined) return;
-      const value = body[argName];
-      params.push(
-        value !== null && typeof value === "object" ? JSON.stringify(value) : value,
-      );
-      args.push(`${quoteIdent(argName)} => $${params.length}::${meta.types[index]}`);
+      args.push(`${quoteIdent(argName)} => ${bindValue(body[argName], meta.types[index], params)}`);
     });
     const rpcSql = `select public.${quoteIdent(name)}(${args.join(", ")}) as result`;
-    if (process.env.DEBUG_LOCAL) console.log("[rpc-sql]", name, "parameter count:", params.length);
-    const data = await withRole(ctx, async (tx) => {
+    return withRole(ctx, async (tx) => {
       const result = await tx.query(rpcSql, params);
       return result.rows[0]?.result ?? null;
     });
+  }
+
+  async function handleRpc(req, res, url, name) {
+    const ctx = authContext(req, url);
+    const body = (await jsonBody(req)) || {};
+    if (process.env.DEBUG_LOCAL) console.log("[rpc]", name, "arguments:", Object.keys(body).sort().join(", "));
+    const data = await runRpcDirect(ctx, name, body);
+    if (name === "subscribe_newsletter" && data && typeof data === "object" && data.requires_confirmation === true) {
+      // Local equivalent of the hosted pg_net double opt-in trigger (best-effort, log mode by default).
+      try {
+        await handleNewsletterSendRequest(
+          new Request(`http://127.0.0.1:${port}/functions/v1/newsletter-send`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-internal-secret": await getInternalSecret(),
+            },
+            body: JSON.stringify({ mode: "confirm", email: body.p_email }),
+          }),
+          makeEmailDeps(),
+        );
+        const tokenRow = await db.query("select confirm_token from public.newsletter_subscribers where lower(email) = lower($1) limit 1", [String(body.p_email || "")]);
+        if (tokenRow.rows[0]?.confirm_token) {
+          return sendJson(res, 200, { ...data, confirm_path: `/newsletter-confirm?token=${tokenRow.rows[0].confirm_token}` });
+        }
+      } catch (err) {
+        if (!options.silent) console.warn("[local-newsletter-confirm]", err?.message || err);
+      }
+    }
     return sendJson(res, 200, data);
+  }
+
+  async function getInternalSecret() {
+    const r = await db.query("select value from private.integration_secrets where key = 'internal_secret' limit 1");
+    return r.rows[0]?.value || "";
+  }
+
+  function makeEmailDeps() {
+    return {
+      supabaseUrl: `http://127.0.0.1:${port}`,
+      anonKey: LOCAL_ANON_KEY,
+      serviceRoleKey: LOCAL_SERVICE_ROLE_KEY,
+      rpcService: (fnName, args) => runRpcDirect({ role: "service_role", sub: null, email: null, ip: "127.0.0.1" }, fnName, args),
+      verifyLocalToken: async (token) => {
+        const payload = verifyToken(token);
+        if (!payload || payload.typ !== "access") return null;
+        const r = await db.query("select role, is_active from public.profiles where id = $1", [payload.sub]);
+        const p = r.rows[0];
+        return p ? { role: p.role, isActive: Boolean(p.is_active) } : null;
+      },
+    };
+  }
+
+  function makeCapiDeps() {
+    return {
+      siteOrigin: "http://127.0.0.1:5173",
+      rpcService: (fnName, args) => runRpcDirect({ role: "service_role", sub: null, email: null, ip: "127.0.0.1" }, fnName, args),
+      rpcAnon: (fnName, args, ip) => runRpcDirect({ role: "anon", sub: null, email: null, ip: ip || "127.0.0.1" }, fnName, args),
+    };
+  }
+
+  async function forwardWebEdge(req, res, handler, deps, label) {
+    let raw = null;
+    if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+      raw = await rawBody(req, 2 * 1024 * 1024);
+    }
+    const headers = new Headers();
+    for (const h of ["authorization", "apikey", "content-type", "x-internal-secret", "origin"]) {
+      if (req.headers[h]) headers.set(h, String(req.headers[h]));
+    }
+    headers.set("x-forwarded-for", clientIp(req));
+    const webReq = new Request(`http://127.0.0.1:${port}${label}`, {
+      method: req.method,
+      headers,
+      body: raw && raw.length ? new Uint8Array(raw) : undefined,
+    });
+    const webRes = await handler(webReq, deps);
+    const buf = Buffer.from(await webRes.arrayBuffer());
+    const outHeaders = { ...(res.__corsHeaders || CORS_HEADERS) };
+    webRes.headers.forEach((v, k) => {
+      if (k.toLowerCase() !== "content-length") outHeaders[k] = v;
+    });
+    res.writeHead(webRes.status, outHeaders);
+    res.end(buf);
   }
 
   async function handleTable(req, res, url, table) {
@@ -923,7 +1005,18 @@ export async function startLocalSupabase(options = {}) {
     }
     const obj = pathname.match(/^\/storage\/v1\/object\/([a-z0-9-]+)\/(.+)$/);
     if (obj) {
-      await requireManager(req, url);
+      let isManagerUploader = false;
+      try {
+        await requireManager(req, url);
+        isManagerUploader = true;
+      } catch {
+        isManagerUploader = false;
+      }
+      const decodedObjectName = decodeURIComponent(obj[2]);
+      if (!isManagerUploader) {
+        const isReviewUpload = obj[1] === "media" && decodedObjectName.startsWith("reviews/") && (req.method === "POST" || req.method === "PUT");
+        if (!isReviewUpload) throw new HttpError(401, "Unauthorized", "Sign in required");
+      }
       const full = storagePath(obj[1], obj[2]);
       if (req.method === "DELETE") {
         if (fs.existsSync(full)) fs.rmSync(full, { force: true });
@@ -962,6 +1055,15 @@ export async function startLocalSupabase(options = {}) {
           throw new HttpError(400, "InvalidMimeType", "Only WebP, PNG, JPEG or AVIF images are accepted.");
         }
         if (!data.length) throw new HttpError(400, "EmptyBody", "Empty upload");
+        if (data.length > 2 * 1024 * 1024) throw new HttpError(413, "PayloadTooLarge", "Image exceeds the 2 MB limit");
+        if (!isManagerUploader) {
+          const ticketOk = await withRole({ role: "anon", sub: null, email: null, ip: clientIp(req) }, (tx) =>
+            tx.query("select public.consume_upload_ticket($1, $2) as ok", ["media", decodedObjectName]).then((r) => r.rows[0]?.ok === true),
+          );
+          if (!ticketOk) {
+            throw new HttpError(403, "Unauthorized", "Upload ticket is invalid, already used or expired.");
+          }
+        }
         fs.mkdirSync(path.dirname(full), { recursive: true });
         fs.writeFileSync(full, data);
         return sendJson(res, 200, { Key: `${obj[1]}/${decodeURIComponent(obj[2])}`, Id: crypto.randomUUID() });
@@ -1123,6 +1225,12 @@ export async function startLocalSupabase(options = {}) {
       if (url.pathname.startsWith("/auth/v1")) return await handleAuth(req, res, url);
       if (url.pathname.startsWith("/storage/v1/")) return await handleStorage(req, res, url);
       if (url.pathname === "/functions/v1/staff-admin") return await handleStaffFunction(req, res, url);
+      if (url.pathname === "/functions/v1/newsletter-send") {
+        return await forwardWebEdge(req, res, handleNewsletterSendRequest, makeEmailDeps(), "/functions/v1/newsletter-send");
+      }
+      if (url.pathname === "/functions/v1/capi-events") {
+        return await forwardWebEdge(req, res, handleCapiRequest, makeCapiDeps(), "/functions/v1/capi-events");
+      }
       if (url.pathname.startsWith("/rest/v1/rpc/")) {
         const name = decodeURIComponent(url.pathname.slice("/rest/v1/rpc/".length));
         if (!IDENT.test(name)) throw new HttpError(400, "PGRST100", "Invalid function name");

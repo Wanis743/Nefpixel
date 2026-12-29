@@ -15,6 +15,12 @@ import {
 } from "./mappers";
 import type {
   Brand,
+  BundleComponentInfo,
+  PriceTier,
+  ProductVariant,
+  PublicQuestionItem,
+  SerialWarrantyResult,
+  StorefrontCapabilities,
   BuyingGuide,
   Category,
   City,
@@ -45,6 +51,7 @@ export interface StorefrontData {
   bestsellerIds: string[];
   legalPages: LegalPageLink[];
   guides: BuyingGuide[];
+  capabilities: StorefrontCapabilities;
 }
 
 /** Store identity + settings only (used by the sign-in screen and admin shell). */
@@ -64,6 +71,18 @@ export const PUBLIC_PRODUCT_COLUMNS =
 export const PUBLIC_REVIEW_COLUMNS =
   "id,product_id,author_name,rating,title,body,status,is_verified,created_at";
 
+const PUBLIC_VARIANT_COLUMNS =
+  "id,product_id,label,options,sku,barcode,gtin,price,compare_at_price,stock,image_url,sort_order,is_active";
+
+async function optionalRows<T>(fn: () => Promise<T[]>): Promise<T[] | null> {
+  try {
+    return await fn();
+  } catch {
+    // Table or column not deployed yet on this environment: feature stays disabled gracefully.
+    return null;
+  }
+}
+
 export async function fetchStorefrontData(): Promise<StorefrontData> {
   const sb = requirePublicSupabase();
   const [
@@ -77,6 +96,11 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     bestsellerRes,
     legalPagesRes,
     guidesRes,
+    variantRowsOpt,
+    tierRowsOpt,
+    bundleRowsOpt,
+    productExtrasOpt,
+    reviewImagesOpt,
   ] = await Promise.all([
     sb.from("store_settings").select("*").eq("id", 1).limit(1),
     sb.from("categories").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
@@ -84,10 +108,7 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     sb.from("hero_slides").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
     sb.from("wilayas").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
     fetchAllRows<Record<string, unknown>>("product_reviews", (q) =>
-      q
-        .select(PUBLIC_REVIEW_COLUMNS)
-        .eq("status", "approved")
-        .order("created_at", { ascending: false }),
+      q.select(PUBLIC_REVIEW_COLUMNS).eq("status", "approved").order("created_at", { ascending: false }),
       1000,
       sb,
     ),
@@ -97,16 +118,44 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
       sb,
     ),
     sb.rpc("get_bestseller_ids", { p_limit: 12 }),
-    sb
-      .from("legal_pages")
-      .select("slug,title,updated_at")
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true }),
-    sb
-      .from("buying_guides")
-      .select("*")
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true }),
+    sb.from("legal_pages").select("slug,title,updated_at").eq("is_active", true).order("sort_order", { ascending: true }),
+    sb.from("buying_guides").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>(
+        "product_variants",
+        (q) => q.select(PUBLIC_VARIANT_COLUMNS).eq("is_active", true).order("sort_order", { ascending: true }),
+        1000,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("product_price_tiers", (q) =>
+        q.select("product_id,min_qty,unit_price").order("min_qty", { ascending: true }),
+        1000,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("product_bundle_items", (q) =>
+        q.select("bundle_product_id,component_product_id,quantity"),
+        1000,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("products", (q) =>
+        q.select("id,gtin,mpn,barcode,is_bundle").eq("status", "active"),
+        1000,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("product_reviews", (q) =>
+        q.select("id,images").eq("status", "approved"),
+        1000,
+        sb,
+      ),
+    ),
   ]);
 
   const settingsRow = unwrap(settingsRes)?.[0];
@@ -117,22 +166,100 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
   const brandIds = new Set(brands.map((b) => b.id));
 
   const products = await fetchAllRows<Record<string, unknown>>("products", (q) =>
-    q
-      .select(PUBLIC_PRODUCT_COLUMNS)
-      .eq("status", "active")
-      .order("sort_order", { ascending: true }),
+    q.select(PUBLIC_PRODUCT_COLUMNS).eq("status", "active").order("sort_order", { ascending: true }),
     1000,
     sb,
-  ).then((rows) =>
-    rows
-      .map(mapProduct)
-      .filter((p) => categoryIds.has(p.categoryId) && brandIds.has(p.brandId)),
-  );
+  ).then((rows) => rows.map(mapProduct).filter((p) => categoryIds.has(p.categoryId) && brandIds.has(p.brandId)));
+
+  // Merge optional product identifier columns (deployed in Migration 1).
+  const extraById = new Map<string, Record<string, unknown>>();
+  for (const r of productExtrasOpt || []) extraById.set(String(r.id), r);
+  for (const p of products) {
+    const ex = extraById.get(p.id);
+    if (ex) {
+      p.gtin = String(ex.gtin || "");
+      p.mpn = String(ex.mpn || "");
+      p.barcode = String(ex.barcode || "");
+      p.isBundle = Boolean(ex.is_bundle);
+    }
+  }
+
+  const variantsByProduct = new Map<string, ProductVariant[]>();
+  for (const r of variantRowsOpt || []) {
+    const pid = String(r.product_id);
+    const v: ProductVariant = {
+      id: String(r.id),
+      productId: pid,
+      label: String(r.label || ""),
+      options: r.options && typeof r.options === "object" ? (r.options as Record<string, string>) : {},
+      sku: String(r.sku || ""),
+      barcode: String(r.barcode || ""),
+      gtin: String(r.gtin || ""),
+      price: Number(r.price) || 0,
+      compareAtPrice: r.compare_at_price !== null && r.compare_at_price !== undefined ? Number(r.compare_at_price) : null,
+      stock: Number(r.stock) || 0,
+      imageUrl: r.image_url ? String(r.image_url) : null,
+      sortOrder: Number(r.sort_order) || 0,
+      isActive: Boolean(r.is_active),
+    };
+    const arr = variantsByProduct.get(pid) || [];
+    arr.push(v);
+    variantsByProduct.set(pid, arr);
+  }
+
+  const tiersByProduct = new Map<string, PriceTier[]>();
+  for (const r of tierRowsOpt || []) {
+    const pid = String(r.product_id);
+    const arr = tiersByProduct.get(pid) || [];
+    arr.push({ minQty: Number(r.min_qty) || 0, unitPrice: Number(r.unit_price) || 0 });
+    tiersByProduct.set(pid, arr);
+  }
+
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const bundlesByProduct = new Map<string, BundleComponentInfo[]>();
+  for (const r of bundleRowsOpt || []) {
+    const bid = String(r.bundle_product_id);
+    const cid = String(r.component_product_id);
+    const comp = productById.get(cid);
+    const arr = bundlesByProduct.get(bid) || [];
+    arr.push({
+      productId: cid,
+      quantity: Number(r.quantity) || 1,
+      name: comp?.name,
+      sku: comp?.sku,
+      price: comp?.price,
+      stock: comp?.stock,
+      imageUrl: comp?.imageUrl ?? null,
+    });
+    bundlesByProduct.set(bid, arr);
+  }
+
+  for (const p of products) {
+    p.variants = (variantsByProduct.get(p.id) || []).sort((a, b) => a.sortOrder - b.sortOrder);
+    p.priceTiers = (tiersByProduct.get(p.id) || []).sort((a, b) => a.minQty - b.minQty);
+    const bItems = bundlesByProduct.get(p.id) || [];
+    if (bItems.length) p.isBundle = true;
+    p.bundleItems = bItems;
+  }
+
+  const reviewImageMap = new Map<string, string[]>();
+  for (const r of reviewImagesOpt || []) {
+    if (Array.isArray(r.images)) reviewImageMap.set(String(r.id), r.images.map(String).filter(Boolean).slice(0, 4));
+  }
+
   const productIds = new Set(products.map((p) => p.id));
-  const slides = unwrap(slidesRes)
-    .map(mapHeroSlide)
-    .filter((s) => productIds.has(s.productId));
+  const slides = unwrap(slidesRes).map(mapHeroSlide).filter((s) => productIds.has(s.productId));
   const wilayas = unwrap(wilayasRes).map(mapWilaya);
+  const mappedReviews = reviews
+    .map(mapReview)
+    .map((r) => ({ ...r, images: reviewImageMap.get(r.id) || [] }));
+
+  const capabilities: StorefrontCapabilities = {
+    extendedCatalog: Boolean(variantRowsOpt && productExtrasOpt),
+    photoReviews: Boolean(reviewImagesOpt),
+    timbre: settingsRow.timbre_enabled !== undefined,
+    newsletterCampaigns: Boolean(variantRowsOpt),
+  };
 
   return {
     settings: mapSettings(settingsRow),
@@ -142,10 +269,11 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     slides,
     wilayas,
     cities: cities.map(mapCity),
-    reviews: reviews.map(mapReview),
+    reviews: mappedReviews,
     bestsellerIds: Array.isArray(bestsellerRes.data) ? (bestsellerRes.data as string[]) : [],
     legalPages: unwrap(legalPagesRes).map(mapLegalPageLink),
     guides: unwrap(guidesRes).map(mapBuyingGuide),
+    capabilities,
   };
 }
 
@@ -165,7 +293,7 @@ export async function fetchLegalPage(slug: string): Promise<LegalPage | null> {
 
 export async function validatePromotion(
   code: string,
-  items: { product_id: string; quantity: number }[],
+  items: { product_id: string; quantity: number; variant_id?: string | null }[],
   pPhone?: string | null,
 ): Promise<PromoValidation> {
   const sb = requirePublicSupabase();
@@ -174,6 +302,7 @@ export async function validatePromotion(
   const cleanItems = items.slice(0, 25).map((item) => ({
     product_id: item.product_id,
     quantity: Math.max(1, Math.min(50, Math.floor(Number(item.quantity) || 1))),
+    ...(item.variant_id ? { variant_id: item.variant_id } : {}),
   }));
   const { data, error } = await sb.rpc("validate_promotion", { p_code: cleanCode, p_items: cleanItems, ...(pPhone ? { p_phone: pPhone } : {}) });
   if (error) throw new Error(error.message);
@@ -199,17 +328,32 @@ export interface PlaceOrderInput {
     address: string;
   };
   delivery: { method: "home" | "relay" | "pickup" };
-  items: { product_id: string; quantity: number }[];
+  items: { product_id: string; quantity: number; variant_id?: string | null }[];
   promo_code?: string | null;
   payment_method: PaymentMethod;
   notes?: string;
   /** Client-generated key so retries / double submits return the same order. */
   idempotency_key?: string;
+  fbp?: string;
+  fbc?: string;
 }
 
-export async function placeOrder(payload: PlaceOrderInput): Promise<PlaceOrderResult> {
+export async function placeOrder(
+  payload: PlaceOrderInput,
+  opts?: { allowTrackingFields?: boolean },
+): Promise<PlaceOrderResult> {
   const sb = requirePublicSupabase();
-  const { data, error } = await sb.rpc("place_order", { p_payload: payload });
+  const cleanItems = payload.items.map((i) => ({
+    product_id: i.product_id,
+    quantity: i.quantity,
+    ...(i.variant_id ? { variant_id: i.variant_id } : {}),
+  }));
+  const cleanPayload: Record<string, unknown> = { ...payload, items: cleanItems };
+  if (!opts?.allowTrackingFields) {
+    delete cleanPayload.fbp;
+    delete cleanPayload.fbc;
+  }
+  const { data, error } = await sb.rpc("place_order", { p_payload: cleanPayload });
   if (error) throw new Error(error.message);
   const r = (data ?? {}) as Record<string, unknown>;
   return {
@@ -219,10 +363,12 @@ export async function placeOrder(payload: PlaceOrderInput): Promise<PlaceOrderRe
     subtotal: Number(r.subtotal),
     discountTotal: Number(r.discount_total),
     deliveryFee: Number(r.delivery_fee),
+    timbreAmount: Number(r.timbre_amount ?? 0),
     total: Number(r.total),
     status: r.status as PlaceOrderResult["status"],
     paymentMethod: r.payment_method as PaymentMethod,
     paymentStatus: r.payment_status as PlaceOrderResult["paymentStatus"],
+    capiEventId: r.capi_event_id ? String(r.capi_event_id) : undefined,
     createdAt: String(r.created_at),
   };
 }
@@ -250,8 +396,11 @@ export async function trackOrder(orderNumber: string, phone: string): Promise<Tr
     subtotal: Number(r.subtotal),
     discountTotal: Number(r.discount_total),
     deliveryFee: Number(r.delivery_fee),
+    timbreAmount: r.timbre_amount !== undefined ? Number(r.timbre_amount) : undefined,
+    refundedAmount: r.refunded_amount !== undefined ? Number(r.refunded_amount) : undefined,
     total: Number(r.total),
     promoCode: r.promo_code ?? null,
+    invoiceNumber: r.invoice_number ? String(r.invoice_number) : undefined,
     carrier: String(r.carrier ?? ""),
     trackingNumber: String(r.tracking_number ?? ""),
     createdAt: r.created_at,
@@ -262,9 +411,12 @@ export async function trackOrder(orderNumber: string, phone: string): Promise<Tr
     deliveryDaysMax: Number(r.delivery_days_max ?? 5),
     items: (r.items ?? []).map((i: Record<string, any>) => ({
       id: i.id !== undefined && i.id !== null ? Number(i.id) : undefined,
-      productId: i.product_id ? String(i.product_id) : undefined,
+      product_id: i.product_id ? String(i.product_id) : undefined,
       product_name: i.product_name,
       product_brand: i.product_brand,
+      variant_label: i.variant_label ? String(i.variant_label) : "",
+      is_preorder: Boolean(i.is_preorder),
+      preorder_eta_days: i.preorder_eta_days ?? null,
       image_url: i.image_url ?? null,
       unit_price: Number(i.unit_price),
       quantity: Number(i.quantity),
@@ -316,17 +468,34 @@ export async function requestRestockAlert(
   };
 }
 
-export async function subscribeNewsletter(email: string, locale: Lang, source = "footer"): Promise<void> {
+export async function subscribeNewsletter(
+  email: string,
+  locale: Lang,
+  source = "footer",
+): Promise<{ subscribed: boolean; requiresConfirmation: boolean; confirmPath?: string }> {
   const cleanEmail = email.trim().toLowerCase();
   if (!isValidEmail(cleanEmail)) throw new Error("Please enter a valid email address.");
   const cleanSource = ["footer", "checkout", "admin"].includes(source) ? source : "footer";
   const sb = requirePublicSupabase();
-  const { error } = await sb.rpc("subscribe_newsletter", {
+  const { data, error } = await sb.rpc("subscribe_newsletter", {
     p_email: cleanEmail,
     p_locale: locale,
     p_source: cleanSource,
   });
   if (error) throw new Error(error.message);
+  const r = (data ?? {}) as Record<string, unknown>;
+  return {
+    subscribed: r.subscribed !== undefined ? Boolean(r.subscribed) : true,
+    requiresConfirmation: Boolean(r.requires_confirmation),
+    ...(r.confirm_path ? { confirmPath: String(r.confirm_path) } : {}),
+  };
+}
+
+export async function confirmNewsletter(token: string): Promise<boolean> {
+  if (!/^[0-9a-f-]{36}$/i.test(token)) return false;
+  const { data, error } = await requirePublicSupabase().rpc("confirm_newsletter", { p_token: token });
+  if (error) throw new Error(error.message);
+  return Boolean((data as Record<string, unknown> | null)?.ok);
 }
 
 export async function submitReview(input: {
@@ -337,8 +506,10 @@ export async function submitReview(input: {
   body: string;
   orderNumber?: string;
   phone?: string;
+  images?: string[];
 }): Promise<{ isVerified: boolean }> {
   const sb = requirePublicSupabase();
+  const cleanImages = (input.images || []).filter(Boolean).slice(0, 4);
   const { data, error } = await sb.rpc("submit_review", {
     p_product_id: input.productId,
     p_author_name: stripControl(input.authorName, 80),
@@ -347,6 +518,7 @@ export async function submitReview(input: {
     p_body: stripControl(input.body, 1500),
     p_order_number: input.orderNumber ? stripControl(input.orderNumber, 32).toUpperCase() : null,
     p_phone: input.phone ? normalizeAlgerianPhone(input.phone) : null,
+    ...(cleanImages.length ? { p_images: cleanImages } : {}),
   });
   if (error) throw new Error(error.message);
   return { isVerified: Boolean((data as Record<string, unknown>)?.is_verified) };
@@ -408,15 +580,17 @@ export async function fetchProductQuestions(productId: string): Promise<ProductQ
   return Array.isArray(data) ? (data as ProductQuestionPublic[]) : [];
 }
 
-export async function submitProductQuestion(input: { productId: string; authorName: string; question: string; phone?: string }): Promise<void> {
+export async function submitProductQuestion(input: { productId: string; authorName: string; question: string; phone?: string }): Promise<{ id: string }> {
   const sb = requirePublicSupabase();
-  const { error } = await sb.rpc("submit_product_question", {
+  const { data, error } = await sb.rpc("submit_product_question", {
     p_product_id: input.productId,
     p_author_name: input.authorName,
     p_question: input.question,
     p_phone: input.phone || "",
   });
   if (error) throw new Error(error.message);
+  const id = (data as Record<string, unknown> | null)?.id;
+  return { id: id ? String(id) : "" };
 }
 
 export async function requestPriceAlert(input: { productId: string; phone: string; targetPrice?: number | null }): Promise<void> {
@@ -429,7 +603,7 @@ export async function requestPriceAlert(input: { productId: string; phone: strin
   if (error) throw new Error(error.message);
 }
 
-export async function saveCartSnapshot(input: { phone: string; customerName?: string; items: { product_id: string; quantity: number }[] }): Promise<{
+export async function saveCartSnapshot(input: { phone: string; customerName?: string; items: { product_id: string; variant_id?: string | null; quantity: number }[] }): Promise<{
   token: string;
   cartPath: string;
   subtotal: number;
@@ -451,14 +625,20 @@ export async function saveCartSnapshot(input: { phone: string; customerName?: st
   };
 }
 
-export async function fetchSavedCartByToken(token: string): Promise<{ found: boolean; items: { id: string; quantity: number }[] }> {
+export async function fetchSavedCartByToken(token: string): Promise<{ found: boolean; items: { id: string; quantity: number; variantId?: string | null; variantLabel?: string; unitPrice?: number }[] }> {
   if (!/^[0-9a-f-]{36}$/i.test(token)) return { found: false, items: [] };
   const sb = requirePublicSupabase();
   const { data, error } = await sb.rpc("get_saved_cart", { p_token: token });
   if (error) throw new Error(error.message);
   const r = (data ?? {}) as Record<string, unknown>;
   if (!r.found) return { found: false, items: [] };
-  const items = Array.isArray(r.items) ? (r.items as { id: string; quantity: number }[]) : [];
+  const items = (Array.isArray(r.items) ? r.items : []).map((x: Record<string, unknown>) => ({
+    id: String(x.id || ""),
+    quantity: Number(x.quantity || 1),
+    ...(x.variant_id ? { variantId: String(x.variant_id) } : {}),
+    ...(x.variant_label ? { variantLabel: String(x.variant_label) } : {}),
+    ...(x.unit_price !== undefined ? { unitPrice: Number(x.unit_price) } : {}),
+  }));
   return { found: true, items };
 }
 
@@ -479,4 +659,93 @@ export async function unsubscribeNewsletter(token: string): Promise<boolean> {
   const { data, error } = await sb.rpc("unsubscribe_newsletter", { p_token: token });
   if (error) throw new Error(error.message);
   return Boolean((data as Record<string, unknown> | null)?.ok);
+}
+
+/** Compresses and uploads shopper review photos using one-time upload tickets (anon role). */
+export async function uploadReviewPhotos(files: File[]): Promise<string[]> {
+  if (!files.length) return [];
+  if (files.length > 4) throw new Error("You can attach up to 4 photos.");
+  const { fileToWebp } = await import("./image");
+  const processed: { blob: Blob; size: number; type: string }[] = [];
+  for (const file of files) {
+    let out = await fileToWebp(file, { shape: "wide", maxSize: 1200, quality: 0.85 });
+    if (out.blob.size > 2 * 1024 * 1024) {
+      out = await fileToWebp(file, { shape: "wide", maxSize: 960, quality: 0.7 });
+    }
+    if (out.blob.size > 2 * 1024 * 1024) {
+      throw new Error(`Photo ${file.name} is still larger than 2 MB after compression.`);
+    }
+    processed.push({ blob: out.blob, size: out.blob.size, type: "image/webp" });
+  }
+
+  const sb = requirePublicSupabase();
+  const { data, error } = await sb.rpc("request_review_upload_tickets", {
+    p_files: processed.map((p) => ({ name: "photo.webp", type: p.type, size: p.size })),
+  });
+  if (error) throw new Error(error.message);
+  const paths = ((data as Record<string, unknown>)?.paths as string[] | undefined) || [];
+  if (paths.length !== processed.length) throw new Error("Could not reserve upload slots for photos.");
+
+  const urls: string[] = [];
+  for (let i = 0; i < paths.length; i++) {
+    const path = paths[i];
+    const up = await sb.storage.from("media").upload(path, processed[i].blob, {
+      contentType: processed[i].type,
+      upsert: false,
+    });
+    if (up.error) throw new Error(up.error.message || "Photo upload failed. Please try again.");
+    const { data: pub } = sb.storage.from("media").getPublicUrl(path);
+    urls.push(pub.publicUrl);
+  }
+  return urls;
+}
+
+export async function lookupSerialWarranty(serial: string, phone: string): Promise<SerialWarrantyResult> {
+  const cleanSerial = stripControl(serial, 80).trim();
+  const cleanPhone = normalizeAlgerianPhone(phone);
+  if (!cleanSerial || !cleanPhone) throw new Error("Enter the serial number and the phone number used for the order.");
+  const { data, error } = await requirePublicSupabase().rpc("lookup_serial_warranty", {
+    p_serial: cleanSerial,
+    p_phone: cleanPhone,
+  });
+  if (error) throw new Error(error.message);
+  return data as SerialWarrantyResult;
+}
+
+export async function fetchGuestCreditNotes(orderNumber: string, phone: string) {
+  const { data, error } = await requirePublicSupabase().rpc("get_guest_credit_notes", {
+    p_order_number: stripControl(orderNumber, 32).toUpperCase(),
+    p_phone: normalizeAlgerianPhone(phone) || phone,
+  });
+  if (error) throw new Error(error.message);
+  return (Array.isArray(data) ? data : []) as import("./orderDoc").OrderDocument[];
+}
+
+export async function fetchQuestionsByIds(ids: string[]): Promise<PublicQuestionItem[]> {
+  const clean = ids.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 30);
+  if (!clean.length) return [];
+  const { data, error } = await requirePublicSupabase().rpc("get_questions_by_ids", { p_ids: clean });
+  if (error) return [];
+  return Array.isArray(data) ? (data as PublicQuestionItem[]) : [];
+}
+
+export async function fetchMyQuestionsByPhone(phone: string): Promise<PublicQuestionItem[]> {
+  const cleanPhone = normalizeAlgerianPhone(phone);
+  if (!cleanPhone) throw new Error("Please enter a valid Algerian mobile number.");
+  const { data, error } = await requirePublicSupabase().rpc("get_my_questions_by_phone", { p_phone: cleanPhone });
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? (data as PublicQuestionItem[]) : [];
+}
+
+export function logSearchQuery(query: string, resultsCount: number, lang: string): void {
+  const clean = stripControl(query, 80).trim();
+  if (clean.length < 2) return;
+  const sb = requirePublicSupabase();
+  void sb
+    .rpc("log_search_query", {
+      p_query: clean,
+      p_results_count: Math.max(0, Math.min(100000, Math.floor(resultsCount || 0))),
+      p_lang: ["fr", "en", "ar"].includes(lang) ? lang : "en",
+    })
+    .then(() => undefined, () => undefined);
 }

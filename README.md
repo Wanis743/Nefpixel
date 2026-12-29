@@ -4,6 +4,7 @@ A complete PC-hardware store for Algeria: the NEFPIXEL storefront, fully wired t
 database (Supabase) and paired with an operations back office (KPI dashboard, orders with real
 carrier tracking, CRM, catalog with automatic WebP image uploads, inventory ledger, promotions,
 delivery zones, storefront content, legal pages, buying guides, reviews, newsletter, settings and
+point-of-sale register, serial-unit warranty tracking, purchase orders and credit notes — 
 owner-managed staff accounts with TOTP two-step verification).
 
 Everything the storefront displays — products, categories, brands, hero slides, delivery fees,
@@ -88,7 +89,7 @@ in-memory storage where browser storage is unavailable), not persistent `localSt
 
 1. **Create a project** at <https://supabase.com> (choose a region close to Algeria, e.g. EU).
 2. **Run the migrations** in the SQL Editor (or with the Supabase CLI), in filename order:
-   * `supabase/migrations/20261221000000_nefpixel_core.sql` — enums, tables, indexes, views,
+* `supabase/migrations/20261221000000_nefpixel_core.sql` — enums, tables, indexes, views,
      triggers, RLS policies, grants and RPCs.
    * `supabase/migrations/20261222000000_nefpixel_security_hardening.sql` — guest-only sign-up
      lockdown, staff-only profiles, least-privilege grants, cost-price column hiding, rate
@@ -107,6 +108,13 @@ in-memory storage where browser storage is unavailable), not persistent `localSt
    * `supabase/migrations/20261223050000_enforce_mfa_and_narrow_guest_rpcs.sql` — mandatory TOTP +
      AAL2 for every staff role, authenticated-role revocation from guest RPCs, forced RLS on the
      private rate-limit table, and calendar-independent order references.
+      * All migrations in `supabase/migrations/` are applied **in filename order** — that includes the
+     December 2026 batch files plus the platform rollout migrations (`20261227081000` through
+     `20261227089000`: variants, price tiers, bundles, unified stock engine, serial-unit registry,
+     POS shifts, purchase orders + cost history, credit notes + stamp duty, delivery/search analytics,
+     photo-review upload tickets, Q&A lookup, newsletter campaigns + double opt-in, Meta CAPI +
+     marketing settings, client error logs, backup export RPCs, catalog bulk/CSV RPCs, variant-aware
+     saved carts, and removal of the temporary owner MFA skip).
    * `supabase/seed.sql` *(optional, recommended for a first deploy)* — the NEFPIXEL catalog (1,078
      products, 17 categories, 100 brands — including ASUS, MSI, AMD, Intel, Acer, Lenovo, HP, Dell,
      Apple, Gigabyte, ASRock, Sapphire, Palit, Zotac, PNY, PowerColor, Inno3D, Colorful, Galax,
@@ -179,19 +187,27 @@ in-memory storage where browser storage is unavailable), not persistent `localSt
   shell. The sign-in screen forces every staff member to enroll a TOTP authenticator before any
   staff profile or privileged data is loaded; every subsequent sign-in and database role check
   requires a verified TOTP factor and AAL2.
-* Hosted Auth settings: public sign-up **disabled**, anonymous/phone providers off, minimum
-  password length was previously 12 with no composition rules. This local update enforces 14+
-  characters and mixed case/digit/symbol rules in staff provisioning; update hosted Auth settings
-  to match. The support-permissions and mandatory-MFA migrations are included in this local
-  project and still need to be applied to the hosted database. Leaked-password protection was
-  reported disabled by the hosted security scan and must be enabled in Auth settings when the
-  plan supports it (Pro or above). The sign-in page now forces each staff member through TOTP
-  enrollment before loading staff data. See [`SECURITY.md`](SECURITY.md) for the full checklist.
+* Hosted Auth settings: public sign-up **disabled**, anonymous/phone providers off, JWT expiry 1h,
+  refresh-token rotation on. Staff passwords are 14–128 characters with mixed case/digit/symbol
+  rules in staff provisioning. Leaked-password protection (HaveIBeenPwned) requires Supabase Pro+.
+  The December 2026 hardening, support-permissions and mandatory-MFA migrations **are already applied**
+  to the hosted database (`landing_config`, `order_items.serials`, `tax_enabled`, `rma_requests`,
+  `price_alerts`, strict `get_dashboard_metrics` grants were verified live via PostgREST).
+* **Platform rollout migrations (`20261227081000`–`20261227089000`) & new Edge Functions**
+  (`newsletter-send`, `capi-events`): deploy them with a valid Supabase Personal Access Token via
+  `npm run rollout:hosted` (or the GitHub Actions **Deploy hosted backend** workflow after adding
+  `SUPABASE_ACCESS_TOKEN` to repository secrets). The frontend is safe to deploy **before** these
+  migrations run — storefront and admin features gracefully fall back to pre-migration behaviour
+  until the SQL and Edge Functions are live. On hosted accounts, every staff member must have a
+  verified TOTP authenticator factor enrolled (the sign-in screen walks them through QR enrollment
+  on first login and elevates to AAL2 via a 6-digit code challenge); the temporary 24h owner MFA
+  skip is **removed** from both the UI and (via `20261227089000`) the database.
 * **Live production site:** https://nefpixel.vercel.app (Vercel project
-  `wanis743s-projects/nefpixel`). The build runs on Vercel with `VITE_SUPABASE_URL` and
-  `VITE_SUPABASE_ANON_KEY` set for Production + Preview; `.vercelignore` keeps `.env.local`,
-  `supabase/`, `scripts/`, `server/` and local data out of uploads. Redeploy with
-  `npx vercel deploy --prod`. Supabase Auth `site_url` / redirect allow-list point to this domain.
+  `wanis743s-projects/nefpixel`). Git integration (`Wanis743/Nefpixel`, branch `main`) auto-deploys
+  production on push. Preview builds refuse to connect to the production Supabase database `.vercelignore` keeps `.env.local`,
+  `supabase/`, `scripts/`, `server/` and local data out of uploads. Use git push (not `vercel deploy`
+  CLI, which fails with `fetch failed` on large asset trees). Supabase Auth `site_url` / redirect
+  allow-list point to this domain.
 * `dist/` is built against this project (`npm run build`) and can be deployed to any static host
   with an SPA fallback. Security headers/CSP are provided in `public/_headers` (Netlify/Cloudflare
   Pages) and `vercel.json` (Vercel).
@@ -313,18 +329,140 @@ numbers, dates and currency follow the active locale (`en-GB` / `fr-DZ` / `ar-DZ
 
 | Page | What it does |
 | --- | --- |
-| **Dashboard** | Net revenue, net orders, AOV, new customers with period deltas; pulse cards (pending orders, open orders, low stock, unpaid balance, pending reviews, active products); revenue trend area chart; orders-by-status donut; top products, top customers, low-stock list; revenue by wilaya and new-customers bar charts; recent orders. Ranges 7 / 30 / 90 days, auto-refresh every 60 s. |
-| **Orders** | Filter by status / payment / search, pagination, CSV export; order drawer with customer, delivery, items, totals, promo, note, payment actions, next-step workflow buttons with confirmation, **carrier + tracking number**, internal note **and customer-facing note** (shown on the tracking page), status timeline and a printable invoice. Cancel/return restores stock. |
+| **Dashboard** | Net revenue, net orders, AOV, new customers with period deltas; pulse cards; revenue trend & status charts; top products, top customers, low-stock list; revenue by wilaya; recent orders. **Plus courier/COD & search intelligence**: delivery success %, return %, confirmation %, average shipping-to-delivery days, unremitted COD value, breakdowns by carrier and wilaya, and top zero-result shopper searches. Ranges 7 / 30 / 90 days. |
+| **Orders** | Filter by status / payment / search, pagination, CSV export, bulk actions; order drawer with customer, delivery, variant labels, totals (incl. stamp duty and refunded amounts), carrier + tracking number, customer-facing notes, status timeline, printable Facture/Devis/Reçu, and **Refunds & credit notes (Avoir)** — partial or full numbered `AV-` credit notes with tax split, optional stock restock, and reprintable Avoir documents. Cancel/return restores exact variant/component stock once. |
 | **CRM** | Customers with lifetime value, order counts and last order (from `customer_stats`); 360° drawer with lifecycle status, tags, internal notes, interaction log, order history; add/edit customer. |
-| **Catalog** | Products, categories and brands tabs; search + category/brand/status/stock filters + 6 sort modes; create/edit/duplicate (as draft)/delete with validation, English-first localized fields, specs, use cases, featured/new flags, opening stock. **Image uploads** (main photo, gallery up to 6, category tile, brand logo) are trimmed/resized and converted to WebP automatically, then stored in the `media` bucket. Storefront paginates 24 cards at a time and uses Lenis smooth scrolling (disabled for `prefers-reduced-motion`). |
-| **Inventory** | Stock levels vs. low-stock thresholds, retail/cost value KPIs, adjust stock with reason (restock, return, damage, correction) and a full movement ledger. |
+| **Catalog** | Products, categories and brands tabs; **variants** (label, options JSON, SKU, barcode, GTIN, price, compare-at, cost, stock, image, active toggle), **quantity price tiers** (B2B/bulk thresholds) and **bundle/kit builder** (component picker with live kit-availability derivation); GTIN/EAN, barcode and MPN fields; **bulk tools** (select rows or all filtered, bulk status/category/featured, percentage or fixed price changes, bulk stock adjustments with ledger entries, CSV export of filtered/selected rows, and **CSV import** with template download, client preview and per-row atomic server commit reporting); | search + category/brand/status/stock filters + 6 sort modes; create/edit/duplicate (as draft)/delete with validation, English-first localized fields, specs, use cases, featured/new flags, opening stock. **Image uploads** (main photo, gallery up to 6, category tile, brand logo) are trimmed/resized and converted to WebP automatically, then stored in the `media` bucket. Storefront paginates 24 cards at a time and uses Lenis smooth scrolling (disabled for `prefers-reduced-motion`). |
+| **Inventory** | **Stock & ledger** tab (stock levels, value KPIs, reason-coded adjustments, movement ledger) and **Serial numbers (warranty units)** tab — receive serials into stock (optionally incrementing stock and syncing variant stock), track unit lifecycle (`in_stock` → `sold` → `in_rma` / `returned` / `scrapped`), search by serial/SKU/phone, and see linked orders, RMA references and warranty expiry dates. |
+| **Point of sale (POS)** | Counter register (`/admin/pos`, staff + manager access): barcode/SKU/name scan box (Enter adds exact matches, variant picker for option-tracked items), cart with quantity controls, walk-in or named customer, cash / CIB / Edahabia / bank transfer payment, discount, cash tendered & change calculator, **80 mm thermal receipt** (and A4 receipt fallback), and **cash-drawer shift reconciliation** (opening float, expected cash by tender type, counted cash, variance on close). |
 | **Promotions** | Percent or fixed-amount codes, scope (entire catalog / category / product), minimum order, usage limits, start/end dates, status; redemption and discount-given KPIs. Codes are re-validated server-side at checkout. |
 | **Delivery** | 69 wilayas with home fee, relay availability/fee, delivery days, active flag and municipality management (add/delete). |
 | **Storefront content** | Three tabs: **Hero slides** (featured product, eyebrow, theme, uploaded banner, order, visibility), **Legal pages** (slug, localized title/summary/body with lightweight markdown, order, published flag, delete) and **Buying guides** (localized title/text, linked category, order, visibility). |
-| **Reviews** | Moderation queue (pending / approved / rejected / all), approve/reject/delete; only approved reviews are public. |
-| **Newsletter** | Subscribers with status filters, unsubscribe/resubscribe, delete, CSV export. |
-| **Settings** | Store identity (name, uploaded logo, currency, default storefront language, localized tagline, contact channels/socials), **legal & company details** (legal name, legal email/phone, address, RC, NIF, AI, support hours), announcement bar, free-shipping threshold, payment method switches and storefront preview. All of it drives the storefront, legal pages, titles and favicon. |
+| **Reviews** | Moderation queue (pending / approved / rejected / all), approve/reject/delete, photo-review thumbnails (shopper photos uploaded via server-issued one-time tickets into `reviews/`); only approved reviews are public. |
+| **Newsletter** | Three tabs: **Subscribers** (confirmed/unconfirmed badges, copy confirm link for unconfirmed sign-ups, status filters, unsubscribe/resubscribe, CSV export), **Campaigns** (create/edit localized FR/EN/AR subjects & bodies, CTA label/URL, audience segment by language and sign-up source, live recipient count, HTML preview, save draft / schedule / send now / cancel / continue sending, per-campaign deliveries table, pump worker button), and **Email settings & outbox** (Resend API key saved server-side into `private.newsletter_config` and never returned to browser, sender address/name, reply-to, public site origin, live vs log mode, double opt-in toggle, test email, and rendered HTML email outbox preview). |
+| **Settings** | Tabs: **Store identity**, **Legal & company details**, **Delivery, pickup & payments** (now including **stamp duty / timbre fiscal** toggle, minimum threshold, rate % or fixed amount, cap — cash/COD only), **Landing page** product tabs, **Marketing & tracking** (Meta Pixel ID, Meta Conversions API toggle + secret CAPI token saved in `private.integration_secrets`, test CAPI event + last server event status, GA4 ID, Google Ads ID & conversion label, TikTok Pixel ID, Snapchat Pixel ID — loaded on storefront only, never on `/admin`), and **System & backups** (PostgreSQL/schema feature health, email log/live mode, cron schedule flag, last recorded DB backup details, and deduplicated redacted **client browser error log** with stack trace viewer & resolve action). |
 | **Staff** (owner only) | Staff accounts created and managed by the owner: KPI strip, role guide, search/status filters, create account drawer (name, email, role, generated 18-character password with copy), inline role/active editing, password reset (revokes sessions), delete. Backed by the `staff-admin` Edge Function. |
+
+---
+
+## Platform features added in this rollout
+
+### Catalog, merchandising & conversion
+* **Variants, quantity tiers and bundles** — `product_variants`, `product_price_tiers`, `product_bundle_items`.
+  Variant lines use cart key `productId__variantId` (persisted in `np-cart`), snapshot `variant_id`, `variant_label`
+  and variant SKU onto `order_items`, and deduct/restore **exact variant stock atomically** (parent product stock
+  is kept in sync as the sum of active variant stock). Bundle stock is derived from component stock
+  (`min(floor(component_stock / qty_needed))`); ordering a kit deducts every component inside one database
+  transaction and cancellation/return restores all components once (`restocked_qty` tracking prevents double restore).
+  Quantity tiers apply automatically above `min_qty`; variant tier prices scale proportionally to the base tier ratio
+  (identical formula in `private.tier_unit_price` and `src/lib/pricing.ts`).
+* **Spec-facet filters** — socket (AM4/AM5/LGA1700/LGA1851…), RAM generation (DDR4/DDR5), VRAM, PSU wattage, capacity
+  and monitor refresh rate, computed with live counts (`src/lib/specFacets.ts`) and persisted in URL query parameters
+  (`?socket=AM5&w=750,850`) alongside category/brand/price filters.
+* **Fuzzy multilingual search** (`src/lib/search.ts`) — NFD accent/diacritic folding, French ligature and Arabic
+  letter folding, curated PC-hardware synonyms (`cgv` ↔ `gpu`/`geforce`, `proc` ↔ `cpu`/`processeur`, `carte mère` ↔
+  `motherboard`, etc.), bounded edit-distance typo tolerance for 3+ character tokens, keyboard-navigable header
+  autocomplete (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`), and debounced search analytics logging including
+  zero-result queries for admin demand insights.
+* **Photo reviews & Q&A answer notifications** — shoppers attach up to 4 photos (resized to WebP ≤ 2 MB client-side)
+  using server-minted **one-time upload tickets** (`request_review_upload_tickets` -> `consume_upload_ticket`), so
+  anonymous users can never overwrite existing media objects and `submit_review` rejects external image hosts.
+  Asking a question stores its id in `np-qa-asked`; an on-site watcher polls `get_questions_by_ids` and shows a toast
+  when staff answers it, and shoppers can also look up all their questions/answers by Algerian phone number
+  (`/product/:slug` Q&A section). Phone numbers and author names are never returned by `get_questions_by_ids`.
+* **Serial warranty lookup & Avoir downloads on `/track`** — shoppers can check warranty status (`active`, `expired`,
+  `in_rma`) and RMA reference/status by serial number + purchase phone (`lookup_serial_warranty` — phone mismatch
+  returns a generic error without leaking customer identity), and fetch any issued credit notes
+  (`get_guest_credit_notes`) to print them.
+* **Cart cross-sell, tier hints and variant-aware share/save links** — cart drawer suggests complementary in-stock
+  items, shows next quantity-tier upsell hints, and `/build?cart=uuid.variantUuid.qty,uuid2.qty` links preserve variants
+  alongside legacy `uuid.qty` links; saved carts in the database also store `variant_id`.
+
+### Crawlable international SEO & ads tracking
+* **Canonical language URLs**: unprefixed URLs (`/`, `/product/...`, `/c/...`) render **English**; `/fr/...` renders
+  French (`lang="fr" dir="ltr"`); `/ar/...` renders Arabic (`lang="ar" dir="rtl"`). `/en/...` redirects to unprefixed.
+  Language is derived from the URL path, so `canonical`, `hreflang` (`en`, `fr`, `ar`, `x-default`) and the rendered
+  page always agree.
+* **Server-side rendered landing pages & pages**:
+  * `api/catalog-page.ts` renders SSR HTML + `CollectionPage`/`ItemList`/`BreadcrumbList` JSON-LD for `/c/:slug`,
+    `/brand/:slug`, `/fr`, `/ar` (plus `/fr/c/:slug` etc.), with hreflang links and canonical URLs.
+  * `api/product-page.ts` now renders SSR body HTML, localized canonicals/hreflang, `gtin8/12/13/14`, `mpn`,
+    `PreOrder` availability and `AggregateOffer` offers for multi-variant products (`/fr/product/:slug`, `/ar/product/:slug` too).
+  * `api/guide-page.ts` supports `?lang=fr|ar` with SSR body, localized JSON-LD `inLanguage` and hreflang.
+  * `/sitemap.xml` (`api/sitemap.ts`) includes category pages, brand pages and FR/AR alternates via `xhtml:link`.
+  * **Google Merchant Center RSS feed** at `/google-merchant.xml` (or `/google-feed.xml`, `api/google-feed.ts`) with GTIN/MPN/brand/availability and variant `item_group_id` rows — plus the existing Meta CSV feed `/meta-catalog.csv`.
+* **Multi-pixel + Meta Conversions API** — `src/lib/metaPixel.ts` fans out `PageView`, `ViewContent`, `AddToCart`,
+  `InitiateCheckout`, `Lead` and `Purchase` to Meta Pixel, TikTok Pixel, Google Analytics 4, Google Ads and Snapchat
+  Pixel (only IDs entered in **Settings → Marketing & tracking** are loaded, and never on `/admin` paths). Meta CAPI
+  mirroring to the `capi-events` Edge Function uses the **same `event_id`** for browser/server deduplication; guest
+  checkout passes `_fbp`/`_fbc` cookies only after extended catalog migrations are active. PostgreSQL also fires an
+  optional best-effort `pg_net` Purchase webhook to `capi-events` (authenticated by `x-internal-secret`) so server
+  attribution survives ad blockers once `meta_capi_enabled` and a CAPI token are set.
+
+### Newsletter campaigns & email delivery
+* Edge Function `newsletter-send` (`supabase/functions/newsletter-send/index.ts`, shared core
+  `supabase/functions/_shared/emailCore.mjs` also used by the local runtime):
+  * Sends via **Resend API** when `enabled` is true and a Resend key is saved; otherwise runs in safe **log mode**
+    and stores rendered HTML in the email outbox for admin inspection without external delivery.
+  * **Double opt-in**: new subscribers get a tokenised `/newsletter-confirm?token=...` link (auto-sent via `pg_net`
+    to the Edge Function when `pg_net` is available; admins can also copy confirm links or prepare confirmation sends).
+  * Only `status = 'subscribed'` and `confirmed` subscribers receive campaigns; unsubscribed and unconfirmed
+    addresses are excluded at SQL queue time and per-recipient unsubscribe links use secure tokens.
+  * Background worker modes (`batch` for a specific campaign, `auto` for scheduled/due campaigns + retry pump),
+    concurrency-safe batch claiming (`FOR UPDATE SKIP LOCKED`), per-recipient retries up to 3 attempts, and
+    auto-completion of campaign status. Optional `pg_cron` job (`nefpixel-newsletter-pump`, every 2 minutes)
+    schedules itself when `pg_cron` + `pg_net` extensions are present; staff can also pump batches directly from
+    the **Newsletter → Campaigns** tab using their manager JWT.
+  * **Scope note (per project decision)**: transactional customer order emails/SMS, courier API integrations,
+    online payment gateways and abandoned-cart recovery campaigns are intentionally **not** enabled.
+
+### Purchasing, counter sales, finance & accounting
+* **Serial-unit lifecycle** — `serial_units` enforces unique case-normalized serial numbers across the store,
+  ties sold units to `order_id`/`order_item_id`/customer phone and computes `warranty_expires_at`; RMA requests flip
+  linked serials to `in_rma` with `rma_id` linkage. Receiving serials in Inventory can increment product or variant stock.
+* **Purchase orders & landed cost** — `purchase_orders` and `purchase_order_items` (manager-only) support DZD/USD/EUR
+  currencies with exchange rates, proportional shipping + customs/transit cost allocation into DZD landed unit costs,
+  partial receiving (`ordered` → `partially_received` → `received`), **last landed cost** or **weighted average cost**
+  updates, `product_cost_history` audit rows, serial capture on receipt, supplier invoice reference entry
+  (`match_status`: `missing_invoice` / `matched`), and printable supplier POs.
+* **Credit notes (Avoir) & partial refunds** — `credit_notes` with sequential `AV-YYYY-NNNNN` numbers. Issuing a
+  credit note (`admin_create_credit_note`) records refunded TTC (plus proportional HT/tax and stamp-duty portions),
+  optionally restocks specific quantities via inventory ledger entries, updates `orders.refunded_amount`, transitions
+  `payment_status` to `refunded` only when fully refunded, and produces a printable A4/RTL `Avoir` document.
+* **Stamp duty (timbre fiscal)** — `private.timbre_for` and `timbreFor` apply a configurable duty (fixed or % capped)
+  to COD/cash orders above a minimum total; amount is snapshotted on `orders.timbre_amount` and printed on Facture,
+  Reçu, 80 mm thermal receipts and Avoirs. CIB/Edahabia/bank transfer orders are exempt.
+* **Accounting export** (`admin_accounting_export`, **Finance** page card) — generates period CSVs for an external
+  accountant: sales journal (HT, TVA, TTC), Avoir credit notes, expenses, and a VAT/G50 preparation summary.
+
+### Reliability, backups, monitoring, isolation & tests
+
+| Script / workflow | What it does |
+| --- | --- |
+| `npm run test:unit` (`vitest`) | 41 unit tests in `tests/unit/` covering tier/variant/bundle pricing & timbre parity, fuzzy search, spec facets & power parsing, locale/browse/share URL round-trips and injection rejection, A4/Avoir/thermal document HTML escaping, security/URL validators, Product JSON-LD and backup digests. |
+| `npm run test:db` | 301 PostgreSQL assertions in PGlite: RLS, grants, staff-only signup guard, strict AAL2 (`mfa_skip` RPC/table dropped), variants/bundles stock deduction & idempotent restore, serial lifecycle & RMA linkage, POS shift math, PO partial receiving/landed costs/over-receipt protection, credit notes & timbre, analytics role gates, upload ticket one-time use & MIME/size checks, newsletter consent/retries/log mode, CAPI secret isolation, error redaction, bulk/CSV per-row atomicity, backup export privileges. |
+| `npm run test:e2e` (`puppeteer-core`) | 9 end-to-end browser flows (`tests/e2e/run.mjs`) against a fresh isolated local Supabase runtime and a freshly built SPA served over HTTP: home SEO head, `/fr` & `/ar` RTL/hreflang, category/brand SSR-ready landing routes + JSON-LD, typo autocomplete + keyboard navigation, variant checkout deducting real DB variant stock, newsletter double opt-in confirm page, `/track` variant items + Avoir tools, admin login with zero `mfa_skip` calls + POS shift/scan/80 mm receipt/close, and Catalog bulk/edit + Settings Marketing/System + Newsletter tabs. Accepts `--only <regex>` to filter scenarios while debugging; failure screenshots are saved to `.local-data/e2e-screenshots/`. |
+| `.github/workflows/ci.yml` | Runs `typecheck` → `test:unit` → `test:db` → `build` → `test:e2e` on every push to `main` and pull request (Ubuntu runner Chrome via `PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome`). |
+| `npm run backup` (`scripts/backup-db.mjs`) | Exports all `public.*` tables via service-role-only RPCs in true Kahn topological FK order, computes order-independent SHA-256 per-table digests, writes a compressed `.npbackup.jsonl.gz` + `.sha256` sidecar (optional GPG AES-256 with `BACKUP_GPG_PASSPHRASE`), **restores it into a fresh PGlite database running all migrations** and verifies row counts, content digests, reset identity sequences and FK referential integrity. Records success/failure in `private.backup_runs` (shown in Settings → System & backups). Local backups go to gitignored `.local-data/backups/` — **never commit backups (they contain customer PII)**. |
+| `.github/workflows/backup.yml` | Daily 02:17 UTC + manual backup on GitHub's runners, uploads the verified archive as a private Actions artifact (30-day retention) and optionally syncs off-site to S3/Cloudflare R2 (`BACKUP_S3_*` vars/secrets). Needs GitHub secrets `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (already configured). |
+| `npm run backup:verify` | Standalone restore-verification of the newest (or `--file <path>`) local backup archive. |
+| `npm run uptime:check` & `.github/workflows/uptime.yml` | Every 15 minutes checks storefront HTML, `sitemap.xml`, an SSR product page + JSON-LD, Supabase REST `store_settings` and (non-fatal warning until deployed) `capi-events` health; sends Telegram alert (`TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`) on critical failure. |
+| Error monitoring | `src/lib/errorReporter.ts` (global `error`/`unhandledrejection` + React `ErrorBoundary`) posts to `/api/client-error.ts` (`api/client-error.ts` → rate-limited `report_client_error` RPC). Messages/stacks are stripped of tokens/passwords, URL query strings and paths deduplicated by fingerprint; staff review/resolve them in Settings → System & backups. |
+| Preview DB isolation | `vite.config.ts` fails a Vercel **Preview** build (`VERCEL_ENV=preview`) if `VITE_SUPABASE_URL` points to the production project `zclwdwelaoyzkmdrsygk.supabase.co`, unless `VITE_ALLOW_PROD_DB_ON_PREVIEW=true` is explicitly set. Run `node scripts/setup-staging-env.mjs --url https://<staging-ref>.supabase.co --anon <anon-key>` to point Vercel Preview env vars at a staging project without touching Production env vars. |
+
+### Hosted rollout command
+
+```bash
+# 1. Add a fresh Supabase Personal Access Token (https://supabase.com/dashboard/account/tokens)
+#    to .env.local (gitignored — never paste into chat or commit):
+#    SUPABASE_ACCESS_TOKEN=sbp_your_token_here
+
+# 2. Apply migrations 20261227081000..20261227089000, reload PostgREST schema cache,
+#    harden Auth password/JWT settings, deploy newsletter-send + capi-events Edge Functions,
+#    and run a verified production backup:
+npm run rollout:hosted
+```
+
 
 ### Operations UI rules
 
@@ -391,7 +529,7 @@ supabase/
   migrations/20261223043123_restrict_inventory_reads_and_stock_writes.sql
   migrations/20261223043208_enforce_aal2_for_staff_with_mfa.sql
   migrations/20261223043328_index_uncovered_foreign_keys.sql
-  migrations/20261223043400_support_dashboard_and_product_access.sql (pending hosted rollout)
+  migrations/20261223043400_support_dashboard_and_product_access.sql (applied on hosted)
   functions/staff-admin/index.ts              owner-only staff management Edge Function
   seed.sql                                    generated demo data
   local/auth_bootstrap.sql                    dev-only auth schema for the local runtime
@@ -481,6 +619,6 @@ against `.local-data/storage`; use a hosted Supabase project for production.
 
 ## Security
 
-Staff access requires a verified authenticator-app TOTP factor and an AAL2 session. The sign-in code must be deployed before the enforcement migrations so every existing staff member can enroll; verify enrollment for all required accounts, then apply the migrations in order. The `staff-admin` Edge Function rejects browser origins unless they exactly match the comma-separated `STAFF_ADMIN_ALLOWED_ORIGINS` secret. Configure that secret with the production storefront origin (and any explicitly trusted preview origins) before deploying the function; an empty allowlist is intentionally fail-closed.
+Staff access requires a verified authenticator-app TOTP factor and an AAL2 session. The sign-in screen enforces TOTP enrollment at AAL1 before any staff profile or data loads, then verifies a 6-digit TOTP code to obtain an AAL2 session. The temporary owner 24-hour MFA skip has been removed (`20261227089000_remove_owner_mfa_skip.sql` drops `set_owner_mfa_skip`, `get_owner_mfa_skip` and `private.owner_mfa_skip`). The `staff-admin` Edge Function rejects browser origins unless they exactly match the comma-separated `STAFF_ADMIN_ALLOWED_ORIGINS` secret. Configure that secret with the production storefront origin (and any explicitly trusted preview origins) before deploying the function; an empty allowlist is intentionally fail-closed.
 
-Hosted Supabase Auth still needs its dashboard password controls enabled separately: set a 14-character minimum, require uppercase, lowercase, digits and symbols, enable leaked-password protection when available, and require current-password/reauthentication for password changes. These settings are not included in SQL migrations. Deploy the new sign-in flow first and ensure every staff member has completed TOTP enrollment before applying the mandatory-MFA migration; otherwise staff without a verified factor will be denied by database role checks.
+Hosted Supabase Auth still needs its dashboard password controls enabled separately: set a 14-character minimum, require uppercase, lowercase, digits and symbols, enable leaked-password protection when available, and require current-password/reauthentication for password changes. These settings are not included in SQL migrations. TOTP enrollment itself runs through GoTrue (`mfa.enroll` + `challengeAndVerify`) which is permitted from AAL1 and upgrades the session to AAL2, so applying strict AAL2 migrations does not lock out unenrolled staff — it requires them to complete enrollment on next login.

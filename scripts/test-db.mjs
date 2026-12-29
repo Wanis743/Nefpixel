@@ -88,7 +88,7 @@ const rpc = async (tx, fn, args = {}) => {
   names.forEach((name, i) => {
     if (!(name in args)) return;
     const value = args[name];
-    params.push(typeof value === "object" && value !== null ? JSON.stringify(value) : value);
+    params.push(Array.isArray(value) ? value : (typeof value === "object" && value !== null ? JSON.stringify(value) : value));
     casts.push(`${name} => $${params.length}::${types[i]}`);
   });
   const res = await tx.query(`select public.${fn}(${casts.join(", ")}) as result`, params);
@@ -1113,38 +1113,537 @@ const nlStatus = (await db.query("select status from public.newsletter_subscribe
 check("token newsletter unsubscribe works anonymously", unRes.ok === true && nlStatus === "unsubscribed", JSON.stringify({ unRes, nlStatus }));
 
 
-console.log("Owner temporary 24h MFA skip (owner-only, clamped, audited, reversible)");
-const ownerAal1Skip = (fn) => asRole("authenticated", OWNER_ID, fn, { aal: "aal1" });
-const managerAal1Skip = (fn) => asRole("authenticated", MANAGER_ID, fn, { aal: "aal1" });
-
-check("owner AAL1 without skip is still denied by is_staff()", (await ownerAal1Skip((tx) => tx.query("select public.is_staff() as ok"))).rows[0].ok === false);
-await expectFail("manager cannot enable owner MFA skip", () =>
-  managerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 24 })),
+console.log("Owner temporary MFA skip removed — strict AAL2 required for all staff");
+// Ensure support has a verified factor again (one test above removed it intentionally).
+await db.query(
+  "insert into auth.mfa_factors (user_id, factor_type, status) values ($1, 'totp', 'verified') on conflict do nothing",
+  [SUPPORT_ID],
 );
-await expectFail("anon cannot call set_owner_mfa_skip", () =>
-  asRole("anon", null, (tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 24 })),
+check("owner AAL1 is denied is_staff/is_owner without skip", (await asRole("authenticated", OWNER_ID, (tx) => tx.query("select public.is_staff() as a, public.is_owner() as b"), { aal: "aal1" })).rows.every((r) => r.a === false && r.b === false));
+await expectFail("set_owner_mfa_skip RPC no longer exists", () =>
+  asRole("authenticated", OWNER_ID, (tx) => tx.query("select public.set_owner_mfa_skip(1)")),
 );
-await expectFail("anon cannot call get_owner_mfa_skip", () =>
-  asRole("anon", null, (tx) => rpc(tx, "get_owner_mfa_skip", {})),
+await expectFail("get_owner_mfa_skip RPC no longer exists", () =>
+  asRole("authenticated", OWNER_ID, (tx) => tx.query("select public.get_owner_mfa_skip()")),
+);
+check("private.owner_mfa_skip table is dropped", (await db.query("select to_regclass('private.owner_mfa_skip') as t")).rows[0].t === null);
+
+console.log("Platform rollout: variants, tiers, bundles & unified stock engine");
+const resetRates = () => db.query("delete from private.rate_limits");
+const asMgrRpc = (fn, args = {}) => asRole("authenticated", MANAGER_ID, (tx) => rpc(tx, fn, args));
+const asSupRpc = (fn, args = {}) => asRole("authenticated", SUPPORT_ID, (tx) => rpc(tx, fn, args));
+const asOwnerRpc = (fn, args = {}) => asRole("authenticated", OWNER_ID, (tx) => rpc(tx, fn, args));
+
+// Ensure clean candidate products dedicated to these tests (non-bundle, no variants yet).
+const baseProducts = (await db.query(
+  "select p.id, p.sku, p.price, p.stock, b.name as brand_name, c.slug as cat_slug from public.products p join public.brands b on b.id=p.brand_id join public.categories c on c.id=p.category_id where p.status='active' and p.price > 1000 order by p.price asc limit 40",
+)).rows;
+const TEST_PROD_VAR = baseProducts[0].id;
+await db.query("update public.products set price = 5000, compare_at_price = 6000 where id = $1", [TEST_PROD_VAR]);
+const TEST_PROD_B = baseProducts[1].id;
+const TEST_PROD_C = baseProducts[2].id;
+const TEST_PROD_BUNDLE = baseProducts[3].id;
+const TEST_PROD_COMP1 = baseProducts[4].id;
+const TEST_PROD_COMP2 = baseProducts[5].id;
+const TEST_PROD_SERIAL = baseProducts[6].id;
+const TEST_PROD_PO = baseProducts[7].id;
+const CITY_16 = (await db.query("select id from public.cities where wilaya_code = '16' limit 1")).rows[0].id;
+
+await expectFail("support cannot save variants (manager-only)", () =>
+  asSupRpc("admin_save_product_variants", { p_product_id: TEST_PROD_VAR, p_variants: [{ label: "X", sku: "SUP-VAR-X", price: 100, stock: 1 }] }),
+);
+await expectFail("anon cannot save variants", () =>
+  asRole("anon", null, (tx) => rpc(tx, "admin_save_product_variants", { p_product_id: TEST_PROD_VAR, p_variants: [] })),
 );
 
-const skipExp24 = await ownerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 24 }));
-check("owner can enable temp skip during AAL1 session", typeof skipExp24 === "string" || skipExp24 instanceof Date, String(skipExp24));
-const skipOwnerCheck = (await ownerAal1Skip((tx) => tx.query("select public.is_staff() as a, public.is_owner() as b"))).rows[0];
-check("owner AAL1 passes is_staff and is_owner during active skip", skipOwnerCheck.a === true && skipOwnerCheck.b === true);
-check("manager AAL1 is STILL denied while owner skip is active", (await managerAal1Skip((tx) => tx.query("select public.is_staff() as ok"))).rows[0].ok === false);
+const varSave = await asMgrRpc("admin_save_product_variants", {
+  p_product_id: TEST_PROD_VAR,
+  p_variants: [
+    { label: "AZERTY · Noir", options: { Layout: "AZERTY", Color: "Noir" }, sku: "KB-TEST-AZ-BK", price: 5000, stock: 10, cost_price: 3500 },
+    { label: "QWERTY · Blanc", options: { Layout: "QWERTY", Color: "Blanc" }, sku: "KB-TEST-QW-WH", price: 5200, stock: 15, cost_price: 3500 },
+  ],
+});
+check("saving variants syncs parent product stock to active variant sum (25)", Number(varSave.stock) === 25 && varSave.variants.length === 2, JSON.stringify(varSave.stock));
+const VAR_AZ = (await db.query("select id from public.product_variants where sku = 'KB-TEST-AZ-BK'")).rows[0].id;
+const VAR_QW = (await db.query("select id from public.product_variants where sku = 'KB-TEST-QW-WH'")).rows[0].id;
 
-const skipExpHuge = await ownerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 5000 }));
-const skipHoursDiff = (new Date(skipExpHuge).getTime() - Date.now()) / 3600_000;
-check("skip duration is clamped to max 24 hours even if 5000 requested", skipHoursDiff > 23.9 && skipHoursDiff <= 24.05, String(skipHoursDiff));
+await expectFail("anon table select of variant cost_price is denied", () =>
+  asRole("anon", null, (tx) => tx.query("select cost_price from public.product_variants limit 1")),
+);
+const anonVars = await asRole("anon", null, (tx) => tx.query("select id, label, price, stock from public.product_variants where is_active = true limit 5"));
+check("anon can read variant display columns on active products", anonVars.rows.length >= 2);
 
-const skipAuditRow = await db.query("select action, severity, entity_table from public.admin_audit_log where entity_table = 'security_policy' and entity_id = 'owner_mfa_skip' order by id desc limit 1");
-check("skip activation wrote audit log row", skipAuditRow.rows[0]?.action === "update" && skipAuditRow.rows[0]?.severity === "warning", JSON.stringify(skipAuditRow.rows[0]));
+// Archive one variant -> parent stock reflects only active variants.
+await asMgrRpc("admin_save_product_variants", {
+  p_product_id: TEST_PROD_VAR,
+  p_variants: [
+    { id: VAR_AZ, label: "AZERTY · Noir", sku: "KB-TEST-AZ-BK", price: 5000, stock: 10, cost_price: 3500, is_active: true },
+    { id: VAR_QW, label: "QWERTY · Blanc", sku: "KB-TEST-QW-WH", price: 5200, stock: 15, cost_price: 3500, is_active: false },
+  ],
+});
+const pStockAfterArchive = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_VAR])).rows[0].stock);
+check("deactivating a variant updates parent stock to active sum (10)", pStockAfterArchive === 10, String(pStockAfterArchive));
+await asMgrRpc("admin_save_product_variants", {
+  p_product_id: TEST_PROD_VAR,
+  p_variants: [
+    { id: VAR_AZ, label: "AZERTY · Noir", sku: "KB-TEST-AZ-BK", price: 5000, stock: 10, cost_price: 3500, is_active: true },
+    { id: VAR_QW, label: "QWERTY · Blanc", sku: "KB-TEST-QW-WH", price: 5200, stock: 15, cost_price: 3500, is_active: true },
+  ],
+});
 
-await ownerAal1Skip((tx) => rpc(tx, "set_owner_mfa_skip", { p_hours: 0 }));
-check("owner can end skip early -> AAL1 denied again", (await ownerAal1Skip((tx) => tx.query("select public.is_staff() as ok"))).rows[0].ok === false);
-const skipStatusAfter = await ownerAal1Skip((tx) => rpc(tx, "get_owner_mfa_skip", {}));
-check("get_owner_mfa_skip returns null after skip ended", skipStatusAfter === null, String(skipStatusAfter));
+await expectFail("variant-tracked product without variant_id is rejected at checkout", async () => {
+  await resetRates();
+  await asAnonIp("203.0.113.31", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Variant Buyer", phone: "0555000111", wilaya_code: "16", city_id: CITY_16, address: "10 rue Didouche Mourad" },
+      delivery: { method: "home" }, items: [{ product_id: TEST_PROD_VAR, quantity: 1 }], payment_method: "cod",
+    },
+  }));
+});
+await expectFail("checkout quantity above variant stock is rejected", async () => {
+  await resetRates();
+  await asAnonIp("203.0.113.32", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Variant Buyer", phone: "0555000112", wilaya_code: "16", city_id: CITY_16, address: "10 rue Didouche Mourad" },
+      delivery: { method: "home" }, items: [{ product_id: TEST_PROD_VAR, variant_id: VAR_AZ, quantity: 12 }], payment_method: "cod",
+    },
+  }));
+});
+await expectFail("storefront rejects staff unit_price_override tampering", async () => {
+  await resetRates();
+  await asAnonIp("203.0.113.33", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Variant Buyer", phone: "0555000113", wilaya_code: "16", city_id: CITY_16, address: "10 rue Didouche Mourad" },
+      delivery: { method: "home" }, items: [{ product_id: TEST_PROD_VAR, variant_id: VAR_AZ, quantity: 1, unit_price_override: 1 }], payment_method: "cod",
+    },
+  }));
+});
+
+// Price tiers: min 3 at 4500 DZD.
+await asMgrRpc("admin_save_price_tiers", { p_product_id: TEST_PROD_VAR, p_tiers: [{ min_qty: 3, unit_price: 4500 }] });
+const orderTier2 = await asAnonIp("203.0.113.34", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Tier Buyer", phone: "0555000114", wilaya_code: "16", city_id: CITY_16, address: "10 rue Didouche Mourad" },
+    delivery: { method: "home" }, items: [{ product_id: TEST_PROD_VAR, variant_id: VAR_AZ, quantity: 2 }], payment_method: "cod",
+  },
+}));
+const unitTier2 = Number((await db.query("select unit_price from public.order_items where order_id=$1", [orderTier2.order_id])).rows[0].unit_price);
+check("quantity 2 below tier threshold uses variant price (5000)", unitTier2 === 5000, String(unitTier2));
+await asMgrRpc("admin_update_order_status", { p_order_id: orderTier2.order_id, p_status: "cancelled", p_note: "cleanup tier2 order" });
+const stockAfterTier2Cancel = Number((await db.query("select stock from public.product_variants where id=$1", [VAR_AZ])).rows[0].stock);
+check("cancelling a variant order via staff status restores variant stock to 10", stockAfterTier2Cancel === 10, String(stockAfterTier2Cancel));
+
+await resetRates();
+const orderVar = await asAnonIp("203.0.113.35", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Variant Buyer Two", phone: "0555000115", wilaya_code: "16", city_id: CITY_16, address: "10 rue Didouche Mourad" },
+    delivery: { method: "home" }, items: [{ product_id: TEST_PROD_VAR, variant_id: VAR_AZ, quantity: 3 }], payment_method: "cod",
+  },
+}));
+const varAfterOrder = Number((await db.query("select stock from public.product_variants where id=$1", [VAR_AZ])).rows[0].stock);
+const parentAfterOrder = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_VAR])).rows[0].stock);
+const oiVar = (await db.query("select unit_price, variant_label, product_sku, restocked_qty from public.order_items where order_id=$1", [orderVar.order_id])).rows[0];
+check("variant order applies tier price at qty 3 (4500) and deducts variant stock (10->7)", Number(oiVar.unit_price) === 4500 && varAfterOrder === 7 && parentAfterOrder === 22, JSON.stringify({ oiVar, varAfterOrder, parentAfterOrder }));
+check("variant label and variant SKU snapshotted on order_items", oiVar.variant_label === "AZERTY · Noir" && oiVar.product_sku === "KB-TEST-AZ-BK", JSON.stringify(oiVar));
+
+// Guest self-cancel restores variant stock and is idempotent.
+const guestCancel1 = await asAnonIp("203.0.113.36", (tx) => rpc(tx, "cancel_guest_order", { p_order_number: orderVar.order_number, p_phone: "0555000115" }));
+const guestCancel2 = await asAnonIp("203.0.113.36", (tx) => rpc(tx, "cancel_guest_order", { p_order_number: orderVar.order_number, p_phone: "0555000115" }));
+const varAfterCancel = Number((await db.query("select stock from public.product_variants where id=$1", [VAR_AZ])).rows[0].stock);
+check("guest self-cancel restores variant stock once (idempotent)", guestCancel1.ok === true && guestCancel2.ok === false && varAfterCancel === 10, String(varAfterCancel));
+
+// Bundles: derived stock from components and atomic component deduction/restore.
+const comp1Stock0 = 20, comp2Stock0 = 50;
+await db.query("update public.products set stock = $1 where id = $2", [comp1Stock0, TEST_PROD_COMP1]);
+await db.query("update public.products set stock = $1 where id = $2", [comp2Stock0, TEST_PROD_COMP2]);
+await asMgrRpc("admin_save_bundle_items", {
+  p_product_id: TEST_PROD_BUNDLE,
+  p_items: [{ product_id: TEST_PROD_COMP1, quantity: 1 }, { product_id: TEST_PROD_COMP2, quantity: 2 }],
+  p_is_bundle: true,
+});
+const bundleDerivedStock = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_BUNDLE])).rows[0].stock);
+check("bundle stock derived from components = min(20/1, 50/2) = 20", bundleDerivedStock === 20, String(bundleDerivedStock));
+
+await expectFail("nested bundle creation rejected (component that is a bundle)", () =>
+  asMgrRpc("admin_save_bundle_items", { p_product_id: TEST_PROD_BUNDLE, p_items: [{ product_id: TEST_PROD_BUNDLE, quantity: 1 }], p_is_bundle: true }),
+);
+await expectFail("a bundle cannot be added as component to another bundle", () =>
+  asMgrRpc("admin_save_bundle_items", { p_product_id: TEST_PROD_B, p_items: [{ product_id: TEST_PROD_BUNDLE, quantity: 1 }], p_is_bundle: true }),
+);
+
+await resetRates();
+const bundleOrder = await asAnonIp("203.0.113.37", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Bundle Buyer", phone: "0555000116", wilaya_code: "16", city_id: CITY_16, address: "22 rue Sidi Yahia" },
+    delivery: { method: "home" }, items: [{ product_id: TEST_PROD_BUNDLE, quantity: 3 }], payment_method: "cod",
+  },
+}));
+const compStocksAfter = (await db.query("select stock from public.products where id in ($1,$2) order by id", [TEST_PROD_COMP1, TEST_PROD_COMP2])).rows.map((r) => Number(r.stock));
+const bundleStockAfter3 = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_BUNDLE])).rows[0].stock);
+check("ordering 3 bundles deducts 3 comp1 and 6 comp2 units", compStocksAfter.includes(comp1Stock0 - 3) && compStocksAfter.includes(comp2Stock0 - 6), JSON.stringify(compStocksAfter));
+check("bundle availability recomputes after component deduction", bundleStockAfter3 === 17, String(bundleStockAfter3));
+
+const staffCancelBundle = await asMgrRpc("admin_update_order_status", { p_order_id: bundleOrder.order_id, p_status: "cancelled", p_note: "test bundle cancel" });
+const compBeforeNoop = (await db.query("select stock from public.products where id in ($1,$2) order by id", [TEST_PROD_COMP1, TEST_PROD_COMP2])).rows.map((r) => Number(r.stock));
+await asMgrRpc("admin_update_order_status", { p_order_id: bundleOrder.order_id, p_status: "cancelled", p_note: "repeat noop" });
+const compAfterNoop = (await db.query("select stock from public.products where id in ($1,$2) order by id", [TEST_PROD_COMP1, TEST_PROD_COMP2])).rows.map((r) => Number(r.stock));
+check("repeat cancel is a no-op and never restores bundle component stock twice", JSON.stringify(compBeforeNoop) === JSON.stringify(compAfterNoop));
+await expectFail("terminal cancelled bundle order cannot move to processing", () =>
+  asMgrRpc("admin_update_order_status", { p_order_id: bundleOrder.order_id, p_status: "processing" }),
+);
+const compStocksRestored = (await db.query("select stock from public.products where id in ($1,$2) order by id", [TEST_PROD_COMP1, TEST_PROD_COMP2])).rows.map((r) => Number(r.stock));
+check("cancelling bundle order restores component stock and bundle stock", compStocksRestored.includes(comp1Stock0) && compStocksRestored.includes(comp2Stock0) && staffCancelBundle.status === "cancelled", JSON.stringify(compStocksRestored));
+
+console.log("Serial units, lifecycle & guest warranty lookup");
+await expectFail("support cannot receive serials (manager-only)", () =>
+  asSupRpc("admin_receive_serials", { p_product_id: TEST_PROD_SERIAL, p_variant_id: null, p_serials: ["SUP-SN-01"], p_adjust_stock: true }),
+);
+const serialStockBefore = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_SERIAL])).rows[0].stock);
+await asMgrRpc("admin_receive_serials", { p_product_id: TEST_PROD_SERIAL, p_variant_id: null, p_serials: ["SN-GPU-0001", "SN-GPU-0002", "SN-GPU-0003"], p_adjust_stock: true, p_note: "Test receipt" });
+const serialStockAfter = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_SERIAL])).rows[0].stock);
+check("receiving 3 serials increments stock by 3 and writes serial_units", serialStockAfter === serialStockBefore + 3 && Number((await db.query("select count(*) from public.serial_units where product_id=$1", [TEST_PROD_SERIAL])).rows[0].count) === 3);
+await expectFail("duplicate serial numbers (case-insensitive) are rejected", () =>
+  asMgrRpc("admin_receive_serials", { p_product_id: TEST_PROD_SERIAL, p_variant_id: null, p_serials: ["sn-gpu-0001"], p_adjust_stock: true }),
+);
+await expectFail("serial with internal space is rejected", () =>
+  asMgrRpc("admin_receive_serials", { p_product_id: TEST_PROD_SERIAL, p_variant_id: null, p_serials: ["SN HAS SPACE"], p_adjust_stock: true }),
+);
+
+// Sell one serialized unit via manual order.
+const serialOrder = await asMgrRpc("admin_create_order", {
+  p_order: {
+    customer: { full_name: "Serial Buyer", phone: "0555666777", wilaya_code: "16", address: "7 rue des Frères Bouadou" },
+    delivery: { method: "home" }, items: [{ product_id: TEST_PROD_SERIAL, quantity: 1 }], payment_method: "cod", payment_status: "paid", source: "phone",
+  },
+});
+const serialOiId = Number((await db.query("select id from public.order_items where order_id=$1", [serialOrder.order_id])).rows[0].id);
+const setSerRet = await asSupRpc("admin_set_item_serials", { p_order_item_id: serialOiId, p_serials: ["SN-GPU-0001"] });
+check("staff links pre-received serial to order item and gets cleaned array", JSON.stringify(setSerRet) === JSON.stringify(["SN-GPU-0001"]));
+const linkedSerial = (await db.query("select status, customer_phone, warranty_expires_at from public.serial_units where serial_norm='SN-GPU-0001'")).rows[0];
+check("linked serial becomes sold with customer phone and warranty expiry", linkedSerial.status === "sold" && linkedSerial.customer_phone === "0555666777" && linkedSerial.warranty_expires_at !== null);
+
+await expectFail("assigning same serial to another order item is rejected", async () => {
+  const o2 = await asMgrRpc("admin_create_order", {
+    p_order: {
+      customer: { full_name: "Other Buyer", phone: "0555666888", wilaya_code: "16", address: "7 rue des Frères Bouadou" },
+      delivery: { method: "home" }, items: [{ product_id: TEST_PROD_SERIAL, quantity: 1 }], payment_method: "cod", source: "phone",
+    },
+  });
+  const oi2 = Number((await db.query("select id from public.order_items where order_id=$1", [o2.order_id])).rows[0].id);
+  await asMgrRpc("admin_set_item_serials", { p_order_item_id: oi2, p_serials: ["SN-GPU-0001"] });
+});
+
+await expectFail("serial warranty lookup with wrong phone returns generic failure (no leak)", () =>
+  asAnonIp("203.0.113.40", (tx) => rpc(tx, "lookup_serial_warranty", { p_serial: "SN-GPU-0001", p_phone: "0555999999" })),
+);
+await resetRates();
+const warr = await asAnonIp("203.0.113.41", (tx) => rpc(tx, "lookup_serial_warranty", { p_serial: "sn-gpu-0001", p_phone: "0555666777" }));
+check("guest warranty lookup returns active warranty without customer name/address", warr.found === true && warr.warranty_status === "active" && warr.customer_name === undefined && warr.address === undefined, JSON.stringify(warr));
+
+// RMA updates serial status -> in_rma reflected in warranty lookup.
+for (const st of ["confirmed", "processing", "shipped", "delivered"]) {
+  await asSupRpc("admin_update_order_status", { p_order_id: serialOrder.order_id, p_status: st, p_note: "", p_customer_note: "" });
+}
+await resetRates();
+const rmaForSerial = await asAnonIp("203.0.113.42", (tx) => rpc(tx, "request_rma", { p_order_number: serialOrder.order_number, p_phone: "0555666777", p_order_item_id: serialOiId, p_reason: "Serial-linked GPU RMA reason test" }));
+const serialAfterRma = (await db.query("select status, rma_id from public.serial_units where serial_norm='SN-GPU-0001'")).rows[0];
+check("creating RMA flips serial status to in_rma and links rma_id", serialAfterRma.status === "in_rma" && serialAfterRma.rma_id !== null && rmaForSerial.ok === true);
+await resetRates();
+const warrInRma = await asAnonIp("203.0.113.43", (tx) => rpc(tx, "lookup_serial_warranty", { p_serial: "SN-GPU-0001", p_phone: "0555666777" }));
+check("warranty lookup reports in_rma status and RMA reference", warrInRma.warranty_status === "in_rma" && warrInRma.rma?.reference === rmaForSerial.reference, JSON.stringify(warrInRma));
+
+console.log("POS counter sales & cash-drawer shift reconciliation");
+const posBefore = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_B])).rows[0].stock);
+const shiftOpen = await asSupRpc("admin_open_shift", { p_opening_float: 10000 });
+check("support (cashier) can open a cash shift", shiftOpen.open === true && Number(shiftOpen.shift.opening_float) === 10000);
+await expectFail("opening a second shift while one is open is rejected", () => asSupRpc("admin_open_shift", { p_opening_float: 100 }));
+const posPrice = Number((await db.query("select price from public.products where id=$1", [TEST_PROD_B])).rows[0].price);
+const posSale1 = await asSupRpc("admin_pos_create_order", {
+  p_order: { items: [{ product_id: TEST_PROD_B, quantity: 2 }], payment_method: "cod", payment_status: "paid", status: "delivered" },
+});
+check("POS order creates delivered paid order linked to open shift", posSale1.is_pos === true && posSale1.status === "delivered" && posSale1.pos_shift_id === shiftOpen.shift.id);
+check("POS order deducted stock", Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_B])).rows[0].stock) === posBefore - 2);
+const shiftCur = await asSupRpc("admin_get_current_shift");
+check("shift summary computes expected cash = float + cash sales", Number(shiftCur.summary.expected_cash) === 10000 + Number(posSale1.total), JSON.stringify(shiftCur.summary));
+const shiftClosed = await asSupRpc("admin_close_shift", { p_shift_id: shiftOpen.shift.id, p_counted_cash: Number(shiftCur.summary.expected_cash) - 50, p_notes: "Short 50 DA test" });
+check("closing shift computes variance against counted cash", Number(shiftClosed.shift.variance) === -50 && shiftClosed.open === false);
+
+console.log("Purchase orders, landed cost, cost history & invoice matching");
+const testSupplierId = (await db.query("insert into public.suppliers (name, phone) values ('Unit Test Supplier DZ', '0555000777') returning id")).rows[0].id;
+await expectFail("support cannot list purchase orders (manager-only)", () => asSupRpc("admin_list_purchase_orders", {}));
+const poId = await asMgrRpc("admin_save_purchase_order", {
+  p_po: {
+    supplier_id: testSupplierId, currency: "USD", exchange_rate: 200, shipping_cost: 100, other_costs: 0,
+    items: [{ product_id: TEST_PROD_PO, quantity_ordered: 10, unit_cost: 50 }],
+  },
+});
+check("PO created with generated PO- number", String((await db.query("select po_number from public.purchase_orders where id=$1", [poId])).rows[0].po_number).startsWith("PO-"));
+await asMgrRpc("admin_set_purchase_order_status", { p_po_id: poId, p_status: "ordered" });
+const poDetail = await asMgrRpc("admin_get_purchase_order", { p_po_id: poId });
+const poLineId = poDetail.items[0].id;
+const poStock0 = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_PO])).rows[0].stock);
+
+// Over-receiving rejected atomically (no partial changes).
+await expectFail("receiving more than ordered on PO rejected", () =>
+  asMgrRpc("admin_receive_purchase_order", { p_po_id: poId, p_receipts: [{ po_item_id: poLineId, qty: 11 }], p_cost_mode: "last" }),
+);
+// Partial receipt: 4 units at landed 50 * 1.2 * 200 = 12,000 DZD + 4 serials.
+const poRec1 = await asMgrRpc("admin_receive_purchase_order", {
+  p_po_id: poId, p_receipts: [{ po_item_id: poLineId, qty: 4, serials: ["SN-PO-TEST-1", "SN-PO-TEST-2", "SN-PO-TEST-3", "SN-PO-TEST-4"] }], p_cost_mode: "last",
+});
+check("partial PO receipt sets partially_received and stock +4", poRec1.po.status === "partially_received" && Number(poRec1.items[0].quantity_received) === 4);
+check("landed cost from PO shipping allocation updates cost_price (12,000 DZD)", Number(poRec1.items[0].current_cost_price) === 12000, String(poRec1.items[0].current_cost_price));
+check("PO receipt registers serial numbers as in_stock serial_units", Number((await db.query("select count(*) from public.serial_units where product_id=$1 and notes like 'Received on PO%'", [TEST_PROD_PO])).rows[0].count) === 4);
+await expectFail("cannot cancel PO after stock has been received", () => asMgrRpc("admin_set_purchase_order_status", { p_po_id: poId, p_status: "cancelled" }));
+
+// Finish remaining 6 with weighted cost mode -> status received.
+const poRec2 = await asMgrRpc("admin_receive_purchase_order", {
+  p_po_id: poId, p_receipts: [{ po_item_id: poLineId, qty: 6 }], p_cost_mode: "weighted",
+});
+check("final PO receipt sets status received", poRec2.po.status === "received" && Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_PO])).rows[0].stock) === poStock0 + 10);
+
+const poListMissingInv = await asMgrRpc("admin_list_purchase_orders", { p_status: "received" });
+check("received PO without supplier invoice ref flags missing_invoice", poListMissingInv.find((x) => x.id === poId)?.match_status === "missing_invoice");
+await asMgrRpc("admin_save_purchase_order", { p_po: { id: poId, supplier_invoice_ref: "FAC-SUP-888" } });
+const poListMatched = await asMgrRpc("admin_list_purchase_orders", { p_status: "received" });
+check("recording supplier invoice ref marks PO matched without altering items", poListMatched.find((x) => x.id === poId)?.match_status === "matched");
+const costHist = await asMgrRpc("admin_get_cost_history", { p_product_id: TEST_PROD_PO });
+check("PO receipts write cost history rows", costHist.filter((h) => h.source === "po").length >= 2, String(costHist.length));
+
+console.log("Credit notes (Avoir), partial refunds, stamp duty (timbre) & accounting export");
+await db.query("update public.store_settings set timbre_enabled = true, timbre_threshold = 1000, timbre_rate_percent = 0, timbre_fixed_amount = 50, timbre_max_amount = 0 where id = 1");
+await resetRates();
+const timbreOrder = await asAnonIp("203.0.113.50", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Timbre Buyer", phone: "0555777001", wilaya_code: "16", city_id: CITY_16, address: "1 boulevard Mohamed V" },
+    delivery: { method: "home" }, items: [{ product_id: TEST_PROD_COMP2, quantity: 1 }], payment_method: "cod",
+  },
+}));
+const timbreStored = Number((await db.query("select timbre_amount from public.orders where id=$1", [timbreOrder.order_id])).rows[0].timbre_amount);
+const comp2Price = Number((await db.query("select price from public.products where id=$1", [TEST_PROD_COMP2])).rows[0].price);
+const expectedTimbre = (Number(timbreOrder.subtotal) + Number(timbreOrder.delivery_fee)) >= 1000 ? 50 : 0;
+check("timbre fiscal applies on eligible COD totals above threshold", timbreStored === expectedTimbre, JSON.stringify({ timbreStored, expectedTimbre }));
+
+await asSupRpc("admin_update_payment_status", { p_order_id: timbreOrder.order_id, p_payment_status: "paid" });
+const cn1 = await asSupRpc("admin_create_credit_note", { p_order_id: timbreOrder.order_id, p_amount_ttc: 300, p_reason: "Defective accessory partial refund", p_restock: false });
+check("partial credit note keeps payment_status paid and sets refunded_amount", Number(cn1.totals.refunded_amount) === 300 && cn1.doc_type === "credit_note" && cn1.doc_number.startsWith("AV-"), JSON.stringify({ num: cn1.doc_number }));
+check("partial credit note document math (tax_base + tax + timbre = total TTC)", Math.abs(Number(cn1.totals.tax_base) + Number(cn1.totals.tax_amount) + Number(cn1.totals.timbre_amount) - Number(cn1.totals.total)) < 0.05, JSON.stringify(cn1.totals));
+await expectFail("credit note exceeding remaining refundable balance is rejected", () =>
+  asMgrRpc("admin_create_credit_note", { p_order_id: timbreOrder.order_id, p_amount_ttc: 99999999, p_reason: "too much" }),
+);
+
+const fullRemaining = await asMgrRpc("admin_create_credit_note", { p_order_id: timbreOrder.order_id, p_amount_ttc: Number(timbreOrder.total) - 300, p_reason: "Full remaining refund" });
+const orderAfterFullRefund = (await db.query("select payment_status, refunded_amount from public.orders where id=$1", [timbreOrder.order_id])).rows[0];
+check("refunding remaining balance transitions order payment_status to refunded", orderAfterFullRefund.payment_status === "refunded" && Number(orderAfterFullRefund.refunded_amount) === Number(timbreOrder.total));
+
+const guestCns = await asAnonIp("203.0.113.51", (tx) => rpc(tx, "get_guest_credit_notes", { p_order_number: timbreOrder.order_number, p_phone: "0555777001" }));
+check("guest can fetch their credit note documents on tracking flow", Array.isArray(guestCns) && guestCns.length === 2 && guestCns.every((d) => d.doc_type === "credit_note"));
+await expectFail("guest credit notes with wrong phone rejected", () =>
+  asAnonIp("203.0.113.52", (tx) => rpc(tx, "get_guest_credit_notes", { p_order_number: timbreOrder.order_number, p_phone: "0555000009" })),
+);
+await db.query("update public.store_settings set timbre_enabled = false where id = 1");
+
+const todayStr = new Date().toISOString().slice(0, 10);
+const accExport = await asMgrRpc("admin_accounting_export", { p_from: todayStr, p_to: todayStr });
+check("accounting export returns invoices, credit notes, summary and expenses for manager", Array.isArray(accExport.invoices) && accExport.credit_notes.length >= 2 && accExport.summary.credit_ttc_total >= Number(timbreOrder.total));
+await expectFail("support cannot run accounting export (manager-only)", () => asSupRpc("admin_accounting_export", { p_from: todayStr, p_to: todayStr }));
+
+console.log("Delivery/COD analytics & zero-result search analytics");
+const delivAnalytics = await asMgrRpc("get_delivery_analytics", { p_days: 30 });
+check("delivery analytics returns summary, carrier, wilaya and risk breakdowns for manager", delivAnalytics.summary && Array.isArray(delivAnalytics.by_carrier) && Array.isArray(delivAnalytics.by_wilaya) && delivAnalytics.summary.total_orders > 0);
+await expectFail("support cannot access delivery analytics (manager-only)", () => asSupRpc("get_delivery_analytics", { p_days: 30 }));
+
+await resetRates();
+await asAnonIp("203.0.113.60", (tx) => rpc(tx, "log_search_query", { p_query: "Carte Mère Écran Inexistant", p_results_count: 0, p_lang: "fr" }));
+await asAnonIp("203.0.113.60", (tx) => rpc(tx, "log_search_query", { p_query: "RTX 5090", p_results_count: 5, p_lang: "fr" }));
+const searchStats = await asMgrRpc("admin_search_analytics", { p_days: 7 });
+check("search analytics aggregates zero-result queries with accent-folded grouping", searchStats.top_zero_queries.some((q) => q.normalized === "carte mere ecran inexistant") && searchStats.top_queries.some((q) => q.normalized === "rtx 5090"));
+await expectFail("anon cannot read search_logs directly", () => asRole("anon", null, (tx) => tx.query("select count(*) from public.search_logs")));
+
+console.log("Photo reviews, upload tickets & on-site Q&A answer notifications");
+await resetRates();
+const tickets = await asAnonIp("203.0.113.61", (tx) => rpc(tx, "request_review_upload_tickets", { p_files: [{ name: "../../evil.jpg", type: "image/jpeg", size: 50000 }] }));
+check("upload tickets mint server-side reviews/<yyyyMM>/<uuid>.jpg paths", Array.isArray(tickets.paths) && tickets.paths.length === 1 && /^reviews\/[0-9]{6}\/[0-9a-f-]{36}\.jpg$/.test(tickets.paths[0]), JSON.stringify(tickets));
+await expectFail("upload tickets reject non-image MIME types", async () => {
+  await resetRates();
+  await asAnonIp("203.0.113.62", (tx) => rpc(tx, "request_review_upload_tickets", { p_files: [{ name: "x.svg", type: "image/svg+xml", size: 1000 }] }));
+});
+await expectFail("upload tickets reject files over 2 MB", async () => {
+  await resetRates();
+  await asAnonIp("203.0.113.63", (tx) => rpc(tx, "request_review_upload_tickets", { p_files: [{ name: "big.png", type: "image/png", size: 5000000 }] }));
+});
+
+// consume_upload_ticket one-time semantics verified directly.
+const consumed1 = await asAnonIp("203.0.113.64", (tx) => rpc(tx, "consume_upload_ticket", { p_bucket: "media", p_name: tickets.paths[0] }));
+const consumed2 = await asAnonIp("203.0.113.64", (tx) => rpc(tx, "consume_upload_ticket", { p_bucket: "media", p_name: tickets.paths[0] }));
+check("one-time upload ticket consumes once and rejects replay", consumed1 === true && consumed2 === false, JSON.stringify({ consumed1, consumed2 }));
+
+const reviewUrl = "https://zclwdwelaoyzkmdrsygk.supabase.co/storage/v1/object/public/media/" + tickets.paths[0];
+await resetRates();
+const photoReview = await asAnonIp("203.0.113.65", (tx) => rpc(tx, "submit_review", {
+  p_product_id: TEST_PROD_B, p_author_name: "Sami", p_rating: 5, p_title: "Super", p_body: "Excellent produit, tres solide.", p_images: [reviewUrl],
+}));
+check("submit_review accepts ticketed media URLs", Boolean(photoReview.id));
+await expectFail("submit_review rejects arbitrary external image URLs", async () => {
+  await resetRates();
+  await asAnonIp("203.0.113.66", (tx) => rpc(tx, "submit_review", {
+    p_product_id: TEST_PROD_B, p_author_name: "Sami", p_rating: 5, p_title: "Hack", p_body: "External image URL attempt test.", p_images: ["https://evil.example.com/steal.png"],
+  }));
+});
+
+await resetRates();
+const qa1 = await asAnonIp("203.0.113.67", (tx) => rpc(tx, "submit_product_question", { p_product_id: TEST_PROD_B, p_author_name: "Karim", p_question: "Est-ce que ce modele existe en noir?", p_phone: "0555121212" }));
+await asMgrRpc("admin_answer_question", { p_question_id: qa1.id, p_answer: "Oui, disponible en noir.", p_status: "answered" });
+const qaByIds = await asAnonIp("203.0.113.68", (tx) => rpc(tx, "get_questions_by_ids", { p_ids: [qa1.id] }));
+check("question author polls by stored question id and sees answer (no phone/name leaked)", qaByIds.length === 1 && qaByIds[0].answer === "Oui, disponible en noir." && qaByIds[0].phone === undefined);
+const qaByPhone = await asAnonIp("203.0.113.69", (tx) => rpc(tx, "get_my_questions_by_phone", { p_phone: "0555121212" }));
+check("question lookup by phone returns that phone's answered questions with product slug", qaByPhone.some((q) => q.id === qa1.id && q.product_slug));
+await expectFail("Q&A phone lookup rejects malformed phone numbers", () =>
+  asAnonIp("203.0.113.70", (tx) => rpc(tx, "get_my_questions_by_phone", { p_phone: "123" })),
+);
+
+console.log("Newsletter campaigns, double opt-in, consent filtering, retries & outbox");
+await asMgrRpc("admin_save_email_settings", {
+  p_settings: { enabled: false, api_key: "re_test_key_1234567890abcdef", from_name: "NEFPIXEL Test", from_email: "newsletter@nefpixel.dz", double_opt_in: true, site_origin: "https://nefpixel.vercel.app" },
+});
+await expectFail("support cannot modify email settings (manager-only)", () =>
+  asSupRpc("admin_save_email_settings", { p_settings: { enabled: true } }),
+);
+const emailSettingsRead = await asMgrRpc("admin_get_email_settings");
+check("email settings never return raw Resend API key (has_api_key flag only)", emailSettingsRead.has_api_key === true && emailSettingsRead.api_key === undefined && emailSettingsRead.mode === "log");
+
+await resetRates();
+const subNew = await asAnonIp("203.0.113.80", (tx) => rpc(tx, "subscribe_newsletter", { p_email: "double-opt@nefpixel.test", p_locale: "fr", p_source: "footer" }));
+check("double opt-in subscriber starts unconfirmed requiring confirmation", subNew.requires_confirmation === true && subNew.subscribed === false);
+
+const confirmDelivery = await asMgrRpc("admin_prepare_confirm_delivery", { p_email: "double-opt@nefpixel.test" });
+check("confirmation email contains confirm token link and branded HTML", confirmDelivery.confirm_url.includes("/newsletter-confirm?token=") && confirmDelivery.body_html.includes("newsletter-confirm?token="));
+await asMgrRpc("admin_complete_campaign_delivery", { p_delivery_id: confirmDelivery.id, p_success: true, p_provider_id: "LOG:confirm", p_body_html: confirmDelivery.body_html });
+
+const campUnconfirmedId = (await asMgrRpc("admin_save_campaign", {
+  p_campaign: { title: "Consent Filter Campaign", subjects: { en: "Hello" }, bodies: { en: "Before confirm, should NOT receive" }, segment: { locale: "all" } },
+})).id;
+const recCountBeforeConfirm = await asMgrRpc("admin_count_campaign_recipients", { p_segment: { locale: "all" } });
+const directUnconfirmedCount = Number((await db.query("select count(*) from public.newsletter_subscribers where email='double-opt@nefpixel.test' and confirmed and status='subscribed'")).rows[0].count);
+check("unconfirmed subscriber is not counted as subscribed recipient", directUnconfirmedCount === 0 && recCountBeforeConfirm > 0);
+
+// Confirm via token -> becomes subscribed & eligible.
+const confirmTokenRow = (await db.query("select confirm_token from public.newsletter_subscribers where email='double-opt@nefpixel.test'")).rows[0];
+const confOk = await asAnonIp("203.0.113.81", (tx) => rpc(tx, "confirm_newsletter", { p_token: confirmTokenRow.confirm_token }));
+const confRepeat = await asAnonIp("203.0.113.81", (tx) => rpc(tx, "confirm_newsletter", { p_token: confirmTokenRow.confirm_token }));
+check("confirm_newsletter confirms subscriber and is idempotent on repeat click", confOk.ok === true && confRepeat.ok === true);
+
+// Unsubscribed user excluded from campaigns.
+const unsubIns = await db.query("insert into public.newsletter_subscribers (email, locale, status, confirmed) values ('no-send@nefpixel.test', 'fr', 'unsubscribed', false) returning id");
+const campRow = await asMgrRpc("admin_save_campaign", {
+  p_campaign: {
+    title: "Batch Pipeline Test", subjects: { fr: "Soldes FR", en: "Deals EN", ar: "عروض" },
+    bodies: { fr: "Bonjour **ami**", en: "Hello **friend**" }, cta_labels: { fr: "Voir" }, cta_url: "/",
+    segment: { locale: "all", source: "all" },
+  },
+});
+await expectFail("support cannot start campaign (manager-only)", () => asSupRpc("admin_start_campaign", { p_campaign_id: campRow.id }));
+const startedCamp = await asMgrRpc("admin_start_campaign", { p_campaign_id: campRow.id });
+check("starting campaign in log mode queues only confirmed subscribed recipients", startedCamp.mode === "log" && startedCamp.queued > 0);
+
+const queuedCountCheck = Number((await db.query("select count(*) from public.newsletter_deliveries where campaign_id=$1 and status='queued'", [campRow.id])).rows[0].count);
+check("no delivery row queued for unsubscribed email", Number((await db.query("select count(*) from public.newsletter_deliveries where campaign_id=$1 and email='no-send@nefpixel.test'", [campRow.id])).rows[0].count) === 0 && queuedCountCheck === startedCamp.queued);
+
+const batch1 = await asMgrRpc("admin_claim_campaign_batch", { p_campaign_id: campRow.id, p_limit: 2 });
+check("claiming batch transitions rows to sending and renders body HTML with unsubscribe link", batch1.deliveries.length === Math.min(2, startedCamp.queued) && batch1.deliveries.every((d) => d.body_html.includes("unsubscribe?token=")));
+// Simulate retryable failure on first delivery (attempts 1 < 3 -> re-queued), success on second.
+await asMgrRpc("admin_complete_campaign_delivery", { p_delivery_id: batch1.deliveries[0].id, p_success: false, p_error: "SMTP timeout", p_body_html: batch1.deliveries[0].body_html });
+await asMgrRpc("admin_complete_campaign_delivery", { p_delivery_id: batch1.deliveries[1].id, p_success: true, p_provider_id: "msg-1", p_body_html: batch1.deliveries[1].body_html });
+const retriedStatus = (await db.query("select status from public.newsletter_deliveries where id=$1", [batch1.deliveries[0].id])).rows[0].status;
+check("transient failure re-queues delivery for retry instead of failing permanently", retriedStatus === "queued");
+
+// Pump remaining until campaign sent.
+for (let iter = 0; iter < 50; iter++) {
+  const b = await asMgrRpc("admin_claim_campaign_batch", { p_campaign_id: campRow.id, p_limit: 50 });
+  if (!b.deliveries.length) break;
+  for (const d of b.deliveries) {
+    await asMgrRpc("admin_complete_campaign_delivery", { p_delivery_id: d.id, p_success: true, p_provider_id: "LOG:p", p_body_html: d.body_html });
+  }
+}
+const finishedCamp = (await db.query("select status, failed_count from public.newsletter_campaigns where id=$1", [campRow.id])).rows[0];
+check("campaign auto-completes to sent with 0 failed after retries succeed", finishedCamp.status === "sent" && Number(finishedCamp.failed_count) === 0, JSON.stringify(finishedCamp));
+const outbox = await asMgrRpc("admin_list_email_outbox", { p_limit: 20 });
+check("log-mode emails stored in outbox for admin HTML preview", outbox.length > 0 && outbox.some((o) => o.body_html.includes("<html")));
+
+// Double opt-in off restores immediate subscription.
+await asMgrRpc("admin_save_email_settings", { p_settings: { double_opt_in: false } });
+await resetRates();
+const subOff = await asAnonIp("203.0.113.82", (tx) => rpc(tx, "subscribe_newsletter", { p_email: "instant@nefpixel.test", p_locale: "en" }));
+check("turning double opt-in off subscribes immediately without confirmation", subOff.requires_confirmation === false && subOff.subscribed === true);
+await asMgrRpc("admin_save_email_settings", { p_settings: { enabled: false, clear_api_key: true } });
+
+console.log("Marketing CAPI config, secret isolation, client CAPI auth & client error logs");
+await asMgrRpc("admin_save_marketing_config", {
+  p_config: { meta_pixel_id: "123456789012345", meta_capi_enabled: true, ga4_id: "G-ABC12345", tiktok_pixel_id: "ABCDEFGHIJ12" },
+  p_capi_token: "EAAGsecretCapiToken1234567890abcdef",
+});
+const integStatus = await asMgrRpc("admin_get_integration_status");
+check("CAPI status exposes has_capi_token boolean and never raw token", integStatus.has_capi_token === true && !JSON.stringify(integStatus).includes("EAAGsecretCapiToken"));
+const settingsPublic = await asRole("anon", null, (tx) => tx.query("select marketing_config from public.store_settings where id=1"));
+check("store_settings marketing_config readable by anon but contains no CAPI token", settingsPublic.rows[0].marketing_config.meta_pixel_id === "123456789012345" && !JSON.stringify(settingsPublic.rows[0]).includes("EAAGsecret"));
+
+await resetRates();
+const capiAuthOk = await asAnonIp("203.0.113.90", (tx) => rpc(tx, "authorize_capi_client_event", { p_event_name: "AddToCart" }));
+check("authorize_capi_client_event authorizes whitelisted event when token configured", capiAuthOk.enabled === true && capiAuthOk.pixel_id === "123456789012345");
+await expectFail("authorize_capi_client_event rejects non-whitelisted event names", () =>
+  asAnonIp("203.0.113.91", (tx) => rpc(tx, "authorize_capi_client_event", { p_event_name: "ArbitraryCustomEvent" })),
+);
+await expectFail("anon cannot read edge_get_capi_config service RPC", () =>
+  asRole("anon", null, (tx) => rpc(tx, "edge_get_capi_config", {})),
+);
+await expectFail("authenticated manager cannot read service_role-only edge_get_email_config via RPC grant", () =>
+  asMgrRpc("edge_get_email_config", {}),
+);
+
+await resetRates();
+await asAnonIp("203.0.113.92", (tx) => rpc(tx, "report_client_error", {
+  p_payload: { message: "TypeError: password=secret123 failed", stack: "Error at https://nefpixel.vercel.app/x?token=abc\n at line 2", route: "/track?order=NP-1234-ABC", kind: "error" },
+}));
+await asAnonIp("203.0.113.92", (tx) => rpc(tx, "report_client_error", {
+  p_payload: { message: "TypeError: password=secret123 failed", stack: "Error at https://nefpixel.vercel.app/x?token=abc\n at line 2", route: "/track?other=1", kind: "error" },
+}));
+const errRows = await asMgrRpc("admin_list_client_errors", { p_unresolved_only: true, p_limit: 10 });
+check("client error reports redact secrets, strip query params and deduplicate occurrences", errRows.length >= 1 && !JSON.stringify(errRows[0]).includes("secret123") && Number(errRows[0].occurrences) >= 2, JSON.stringify(errRows[0]?.message));
+await expectFail("anon cannot read client_error_logs directly", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.client_error_logs")),
+);
+await expectFail("anon cannot run service_role backup manifest", () => asRole("anon", null, (tx) => rpc(tx, "admin_backup_manifest", {})));
+
+console.log("Catalog bulk updates, bulk stock ledger & CSV import per-row atomicity");
+await expectFail("support cannot bulk-update products (manager-only)", () =>
+  asSupRpc("admin_bulk_update_products", { p_ids: [TEST_PROD_B], p_patch: { is_featured: true } }),
+);
+const bulkPriceBefore = Number((await db.query("select price from public.products where id=$1", [TEST_PROD_B])).rows[0].price);
+const bulkUpd = await asMgrRpc("admin_bulk_update_products", { p_ids: [TEST_PROD_B, TEST_PROD_C], p_patch: { price_percent_delta: 10, is_featured: true } });
+const bulkPriceAfter = Number((await db.query("select price from public.products where id=$1", [TEST_PROD_B])).rows[0].price);
+check("bulk price_percent_delta applies rounded percentage change to selected products", bulkUpd.updated === 2 && bulkPriceAfter === Math.max(1, Math.round(bulkPriceBefore * 1.1)), JSON.stringify({ bulkPriceBefore, bulkPriceAfter }));
+await expectFail("bulk update rejects mixing percentage and fixed price changes", () =>
+  asMgrRpc("admin_bulk_update_products", { p_ids: [TEST_PROD_B], p_patch: { price_percent_delta: 5, price_delta: 100 } }),
+);
+
+const stockBeforeBulk = Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_B])).rows[0].stock);
+const bulkAdj = await asMgrRpc("admin_bulk_adjust_stock", { p_adjustments: [{ product_id: TEST_PROD_B, delta: 7 }], p_reason: "restock", p_note: "Bulk test restock" });
+check("bulk stock adjustment writes ledger movement and updates stock", bulkAdj.adjusted === 1 && Number((await db.query("select stock from public.products where id=$1", [TEST_PROD_B])).rows[0].stock) === stockBeforeBulk + 7 && Number((await db.query("select count(*) from public.inventory_movements where product_id=$1 and note='Bulk test restock'", [TEST_PROD_B])).rows[0].count) === 1);
+
+const importRes = await asMgrRpc("admin_import_products", {
+  p_rows: [
+    { sku: "CSV-UNIT-001", name: "Clavier Test Import AZERTY", brand: baseProducts[0].brand_name, category: baseProducts[0].cat_slug, price: 4200, stock: 6, status: "active" },
+    { sku: "CSV-BAD-ROW", name: "Produit Sans Marque Inconnue", brand: "MarqueQuiNexistePasXYZ", category: baseProducts[0].cat_slug, price: 1000 },
+  ],
+});
+check("CSV import commits valid row and rolls back invalid row independently with per-row error", importRes.created === 1 && importRes.failed === 1 && importRes.errors[0].sku === "CSV-BAD-ROW", JSON.stringify(importRes));
+const reimportRes = await asMgrRpc("admin_import_products", {
+  p_rows: [{ sku: "csv-unit-001", name: "Clavier Test Import AZERTY", brand: baseProducts[0].brand_name, category: baseProducts[0].cat_slug, price: 4500, stock: 9, status: "active" }],
+});
+check("re-importing same SKU updates existing product instead of duplicating (case-insensitive)", reimportRes.updated === 1 && reimportRes.created === 0 && Number((await db.query("select count(*) from public.products where lower(sku)='csv-unit-001'")).rows[0].count) === 1);
+
+const health = await asMgrRpc("admin_get_system_health");
+check("system health reports schema features, email log mode and backup status slot", health.schema_features.product_variants === true && health.schema_features.purchase_orders === true && ["log", "live"].includes(health.email_mode));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();

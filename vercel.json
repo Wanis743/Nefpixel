@@ -18,6 +18,70 @@
       "destination": "/api/meta-catalog"
     },
     {
+      "source": "/fr/product/:slug",
+      "destination": "/api/product-page?slug=:slug&lang=fr"
+    },
+    {
+      "source": "/ar/product/:slug",
+      "destination": "/api/product-page?slug=:slug&lang=ar"
+    },
+    {
+      "source": "/fr/guides/:slug",
+      "destination": "/api/guide-page?slug=:slug&lang=fr"
+    },
+    {
+      "source": "/ar/guides/:slug",
+      "destination": "/api/guide-page?slug=:slug&lang=ar"
+    },
+    {
+      "source": "/c/:slug",
+      "destination": "/api/catalog-page?type=category&slug=:slug"
+    },
+    {
+      "source": "/fr/c/:slug",
+      "destination": "/api/catalog-page?type=category&slug=:slug&lang=fr"
+    },
+    {
+      "source": "/ar/c/:slug",
+      "destination": "/api/catalog-page?type=category&slug=:slug&lang=ar"
+    },
+    {
+      "source": "/brand/:slug",
+      "destination": "/api/catalog-page?type=brand&slug=:slug"
+    },
+    {
+      "source": "/fr/brand/:slug",
+      "destination": "/api/catalog-page?type=brand&slug=:slug&lang=fr"
+    },
+    {
+      "source": "/ar/brand/:slug",
+      "destination": "/api/catalog-page?type=brand&slug=:slug&lang=ar"
+    },
+    {
+      "source": "/fr",
+      "destination": "/api/catalog-page?type=home&lang=fr"
+    },
+    {
+      "source": "/ar",
+      "destination": "/api/catalog-page?type=home&lang=ar"
+    },
+    {
+      "source": "/fr/",
+      "destination": "/api/catalog-page?type=home&lang=fr"
+    },
+    {
+      "source": "/ar/",
+      "destination": "/api/catalog-page?type=home&lang=ar"
+    },
+    {
+      "source": "/google-merchant.xml",
+      "destination": "/api/google-feed"
+    },
+    {
+      "source": "/google-feed.xml",
+      "destination": "/api/google-feed"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
@@ -68,7 +132,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://zclwdwelaoyzkmdrsygk.supabase.co wss://zclwdwelaoyzkmdrsygk.supabase.co https://www.facebook.com; frame-src 'none'; child-src 'none'; manifest-src 'self'; worker-src 'self'; upgrade-insecure-requests"
+          "value": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://connect.facebook.net https://www.googletagmanager.com https://analytics.tiktok.com https://sc-static.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://zclwdwelaoyzkmdrsygk.supabase.co wss://zclwdwelaoyzkmdrsygk.supabase.co https://www.facebook.com https://www.facebook.net https://www.google-analytics.com https://analytics.google.com https://www.googletagmanager.com https://analytics.tiktok.com https://tr.snapchat.com; frame-src 'none'; child-src 'none'; manifest-src 'self'; worker-src 'self'; upgrade-insecure-requests"
         }
       ]
     },

@@ -6,8 +6,9 @@ import PriceAlertBox from "../PriceAlertBox";
 import { useStorefront } from "../StorefrontContext";
 import { CompareButton, FavButton, MiniProduct, Price, ProductImage, StockLabel } from "../parts";
 import { useToast } from "../../../components/Toast";
-import { requestRestockAlert, submitReview } from "../../../lib/storefrontApi";
-import { normalizeAlgerianPhone } from "../../../lib/security";
+import { requestRestockAlert, submitReview, uploadReviewPhotos } from "../../../lib/storefrontApi";
+import { normalizeAlgerianPhone, safeImageUrl } from "../../../lib/security";
+import { effectiveStock, unitPriceFor } from "../../../lib/pricing";
 import { localized, formatDate } from "../../../lib/format";
 import type { Product } from "../../../lib/types";
 
@@ -48,18 +49,39 @@ export default function ProductPanel({
   const [reviewOrderNumber, setReviewOrderNumber] = useState("");
   const [reviewPhone, setReviewPhone] = useState("");
   const [activeImage, setActiveImage] = useState<string | null>(null);
+  const [selectedVariantId, setSelectedVariantId] = useState("");
+  const [reviewFiles, setReviewFiles] = useState<File[]>([]);
   const [linkCopied, setLinkCopied] = useState(false);
   const product = productOverride ?? currentProduct;
-  useEffect(() => setActiveImage(null), [product?.id]);
+  useEffect(() => {
+    setActiveImage(null);
+    setSelectedVariantId("");
+    setReviewFiles([]);
+  }, [product?.id]);
+  useEffect(() => {
+    if (!product) return;
+    const q = new URLSearchParams(window.location.search).get("variant");
+    if (q && product.variants.some((v) => v.id === q)) {
+      setSelectedVariantId(q);
+      const v = product.variants.find((x) => x.id === q);
+      if (v?.imageUrl) setActiveImage(v.imageUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product?.id]);
 
   const reviewMutation = useMutation({
-    mutationFn: submitReview,
+    mutationFn: async (input: Parameters<typeof submitReview>[0] & { files?: File[] }) => {
+      const { files, ...rest } = input;
+      const images = files && files.length ? await uploadReviewPhotos(files) : [];
+      return submitReview({ ...rest, images });
+    },
     onSuccess: (data) => {
       setSubmitted(true);
       setAuthor("");
       setTitle("");
       setBody("");
       setRating(5);
+      setReviewFiles([]);
       toast.push(
         data?.isVerified
           ? t("Avis vérifié envoyé ! Il apparaîtra après validation.", "Verified review submitted! It will appear after moderation.", "تم إرسال تقييمك الموثّق! سيظهر بعد المراجعة.")
@@ -89,7 +111,13 @@ export default function ProductPanel({
   if (!product) return null;
 
   const category = ctx.categories.find((c) => c.id === product.categoryId);
-  const galleryImages = [product.imageUrl, ...product.gallery].filter(Boolean) as string[];
+  const variants = product.variants || [];
+  const chosenVariant = variants.find((v) => v.id === selectedVariantId) || null;
+  const effectiveVariant = chosenVariant || (variants.length ? variants.find((v) => v.isActive && v.stock > 0) || variants[0] : null);
+  const lineStock = effectiveStock(product, effectiveVariant, ctx.productById);
+  const galleryImages = Array.from(
+    new Set([activeImage, effectiveVariant?.imageUrl, product.imageUrl, ...product.gallery].filter(Boolean) as string[]),
+  );
   const avg = reviews.length ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length : 0;
   const free = settings.freeShippingThreshold > 0 && cartSubtotal >= settings.freeShippingThreshold;
 
@@ -104,6 +132,7 @@ export default function ProductPanel({
       body,
       orderNumber: reviewOrderNumber.trim() || undefined,
       phone: reviewPhone.trim() || undefined,
+      files: reviewFiles,
     });
   }
 
@@ -151,7 +180,7 @@ export default function ProductPanel({
         )
       )}
       <div className="product-img">
-        <ProductImage product={product} src={activeImage ?? product.imageUrl} />
+        <ProductImage product={product} src={activeImage ?? effectiveVariant?.imageUrl ?? product.imageUrl} />
         <div className="tools">
           <FavButton product={product} />
           <CompareButton product={product} />
@@ -191,7 +220,71 @@ export default function ProductPanel({
           </bdi>
         ))}
       </div>
-      <Price product={product} />
+      {variants.length > 0 && (
+        <div className="variant-selector" style={{ display: "grid", gap: 8 }}>
+          <span className="field-label">
+            <b>{t("Options / Variante", "Option / variant", "الخيار")}</b>
+            {effectiveVariant ? ` — ${effectiveVariant.label}` : ""}
+          </span>
+          <div className="row wrap catalog-chip-row">
+            {variants.map((v) => {
+              const selected = effectiveVariant?.id === v.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  className={"chip " + (selected ? "active" : "")}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setSelectedVariantId(v.id);
+                    setActiveImage(v.imageUrl || null);
+                  }}
+                  style={{ flexDirection: "column", alignItems: "flex-start", gap: 3, textAlign: "start", padding: "8px 12px" }}
+                >
+                  <b>{v.label}</b>
+                  <small className="soft-text">
+                    {money(v.price)} · {v.stock > 0 ? t("En stock", "In stock", "متوفر") : product.preorderEnabled ? t("Sur commande", "Pre-order", "حسب الطلب") : t("Rupture", "Out of stock", "نفد المخزون")}
+                  </small>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <Price product={product} variant={effectiveVariant} />
+      {product.priceTiers.length > 0 && (
+        <div className="soft" style={{ padding: 12, borderRadius: 12 }}>
+          <b style={{ fontSize: 13 }}>{t("Tarifs dégressifs (quantité)", "Quantity discounts", "أسعار الجملة حسب الكمية")}</b>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(95px, 1fr))", gap: 8, marginTop: 8 }}>
+            {product.priceTiers.map((tier) => (
+              <div key={tier.minQty} className="chip" style={{ flexDirection: "column", padding: "8px 6px", textAlign: "center", gap: 2 }}>
+                <small>{t(`${tier.minQty}+ pièces`, `${tier.minQty}+ units`, `+${tier.minQty} قطعة`)}</small>
+                <b>{money(unitPriceFor(product, effectiveVariant, tier.minQty))}</b>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {product.isBundle && product.bundleItems.length > 0 && (
+        <div className="soft" style={{ padding: 12, borderRadius: 12, display: "grid", gap: 8 }}>
+          <b style={{ fontSize: 13 }}>{t("Ce pack contient", "What's in this kit", "مكونات هذا العرض")}</b>
+          {product.bundleItems.map((comp) => (
+            <div key={comp.productId} className="spread" style={{ gap: 8 }}>
+              <button type="button" className="link" style={{ textAlign: "start" }} onClick={() => viewProduct(comp.productId)}>
+                {comp.name || comp.sku || t("Produit", "Component", "مكوّن")} {t("Voir", "View", "عرض")}
+              </button>
+              <b dir="ltr">×{comp.quantity}</b>
+            </div>
+          ))}
+          <small className="soft-text">
+            {t(
+              `Disponibilité du kit : ${lineStock} (calculée sur le stock des composants).`,
+              `Kit availability: ${lineStock} (based on component stock).`,
+              `توفر العرض: ${lineStock} (محسوب من مخزون المكونات).`,
+            )}
+          </small>
+        </div>
+      )}
       {product.stock <= 0 && product.preorderEnabled && (
         <div className="soft preorder-note" style={{ padding: 12, borderRadius: 12 }}>
           <b>{t("Disponible sur commande (précommande)", "Available to pre-order", "متاح بالطلب المسبق")}</b>
@@ -205,21 +298,27 @@ export default function ProductPanel({
           </p>
         </div>
       )}
-      <button type="button" className="cta" disabled={product.stock <= 0 && !product.preorderEnabled} onClick={() => addToCart([product.id])}>
+      <button
+        type="button"
+        className="cta"
+        disabled={lineStock <= 0 && !product.preorderEnabled}
+        onClick={() => addToCart([product.id], true, effectiveVariant?.id || null)}
+      >
         <ShoppingBag />
-        {product.stock > 0
+        {lineStock > 0
           ? t("Ajouter au panier", "Add to bag", "أضف إلى السلة")
           : product.preorderEnabled
             ? t("Précommander (sur commande)", "Pre-order", "طلب مسبق")
             : t("Indisponible", "Unavailable", "غير متوفر")}
       </button>
-      {product.stock <= 0 && !product.preorderEnabled && <RestockAlertBox key={product.id} productId={product.id} />}
+      {lineStock <= 0 && !product.preorderEnabled && <RestockAlertBox key={product.id} productId={product.id} />}
       <PriceAlertBox key={`pa-${product.id}`} productId={product.id} currentPrice={product.price} />
       <div className="soft product-assurances">
         <span>
           {t(`Garantie ${product.warrantyMonths} mois`, `${product.warrantyMonths}-month warranty`, `ضمان ${product.warrantyMonths} شهرا`)}
         </span>
-        <span>{t("Référence", "SKU", "المرجع")} {product.sku}</span>
+        <span>{t("Référence", "SKU", "المرجع")} {effectiveVariant?.sku || product.sku}</span>
+          {product.gtin && <span dir="ltr">EAN {product.gtin}</span>}
       </div>
       <button type="button" className="row delivery-row" onClick={() => openPanel("delivery")}>
         <Truck />
@@ -261,6 +360,19 @@ export default function ProductPanel({
                 </div>
                 {review.title && <strong>{review.title}</strong>}
                 <p>{review.body}</p>
+                {review.images && review.images.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "6px 0" }}>
+                    {review.images.map((raw) => {
+                      const src = safeImageUrl(raw);
+                      if (!src) return null;
+                      return (
+                        <a key={src} href={src} target="_blank" rel="noopener noreferrer" aria-label={t("Voir la photo de l'avis", "View review photo", "عرض صورة التقييم")}>
+                          <img src={src} alt="" loading="lazy" style={{ width: 72, height: 72, objectFit: "cover", borderRadius: 8, border: "1px solid rgba(0,0,0,.12)" }} />
+                        </a>
+                      );
+                    })}
+                  </div>
+                )}
                 <small>{formatDate(review.createdAt, langKey)}</small>
               </article>
             ))}
@@ -314,6 +426,20 @@ export default function ProductPanel({
               {t("Votre avis", "Your review", "تقييمك")}
               <textarea value={body} onChange={(e) => setBody(e.target.value)} required minLength={5} maxLength={1500} rows={3} />
             </label>
+            {ctx.capabilities.photoReviews && (
+              <label>
+                {t("Photos (optionnel, jusqu'à 4 photos de 2 Mo max)", "Photos (optional, up to 4 photos, 2 MB max)", "صور (اختياري، حتى 4 صور بحجم أقصى 2 م.ب)")}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/avif"
+                  multiple
+                  onChange={(e) => setReviewFiles(Array.from(e.target.files || []).slice(0, 4))}
+                />
+              </label>
+            )}
+            {reviewFiles.length > 0 && (
+              <small className="soft-text">{t(`${reviewFiles.length} photo(s) sélectionnée(s)`, `${reviewFiles.length} photo(s) selected`, `${reviewFiles.length} صورة محددة`)}</small>
+            )}
             <button type="submit" className="cta" disabled={reviewMutation.isPending} aria-busy={reviewMutation.isPending}>
               {reviewMutation.isPending
                 ? t("Envoi…", "Sending…", "جارٍ الإرسال…")

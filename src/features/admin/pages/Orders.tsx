@@ -39,6 +39,7 @@ import {
 import { adminDir, adminLang, t } from "../i18n";
 
 import { openOrderDocumentPrint } from "../../../lib/orderDoc";
+import OrderRefundsPanel from "../components/OrderRefundsPanel";
 const STATUSES: OrderStatus[] = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled", "returned"];
 const PAGE_SIZE = 10;
 
@@ -611,7 +612,7 @@ function OrderDetail({
   onOpenCustomer,
 }: {
   order: Order;
-  items: { id: number; productName: string; productBrand: string; productSku: string; imageUrl: string | null; unitPrice: number; quantity: number; lineTotal: number; serials?: string[] }[];
+  items: { id: number; productName: string; productBrand: string; productSku: string; imageUrl: string | null; unitPrice: number; quantity: number; lineTotal: number; serials?: string[]; variantLabel?: string; restockedQty?: number }[];
   events: { id: number; status: OrderStatus | null; note: string; customerNote?: string; createdAt: string }[];
   detailLoading: boolean;
   detailError: string | null;
@@ -753,6 +754,7 @@ function OrderDetail({
                 </span>
                 <div>
                   <b>{item.productName}</b>
+                  {item.variantLabel ? <small className="adm-muted" style={{ display: "block" }}>{item.variantLabel}</small> : null}
                   <small>
                     {item.productBrand} · {item.productSku}
                   </small>
@@ -781,10 +783,22 @@ function OrderDetail({
             <span>{t("Delivery")}</span>
             <b>{formatMoney(order.deliveryFee, adminLang())}</b>
           </div>
+          {(order.timbreAmount ?? 0) > 0 && (
+            <div>
+              <span>{t("Stamp duty (timbre fiscal)")}</span>
+              <b>{formatMoney(order.timbreAmount, adminLang())}</b>
+            </div>
+          )}
           <div className="grand">
             <strong>{t("Total")}</strong>
             <strong>{formatMoney(order.total, adminLang())}</strong>
           </div>
+          {Number(order.refundedAmount || 0) > 0 && (
+            <div>
+              <span>{t("Refunded amount")}</span>
+              <b>−{formatMoney(order.refundedAmount, adminLang())}</b>
+            </div>
+          )}
         </div>
         {order.notes && (
           <p className="adm-note">
@@ -820,6 +834,8 @@ function OrderDetail({
             : t("Payment status changes are recorded in the order timeline.")}
         </small>
       </section>
+
+      <OrderRefundsPanel order={order} items={items} />
 
       <section className="adm-panel">
         <h4>{t("Order workflow")}</h4>

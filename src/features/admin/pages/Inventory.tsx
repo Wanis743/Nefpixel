@@ -24,6 +24,7 @@ import { useToast } from "../../../components/Toast";
 import { Badge, Drawer, EmptyState, ErrorBlock, KpiCard, LoadingBlock, PageHeader, Pagination } from "../ui";
 import { MOVEMENT_REASON_LABEL, stockTone } from "../status";
 import { adminLang, t } from "../i18n";
+import InventorySerialsPanel from "../components/InventorySerialsPanel";
 
 const PAGE_SIZE = 10;
 type AdjustReason = Extract<MovementReason, "restock" | "correction" | "damage" | "return">;
@@ -35,6 +36,7 @@ export default function Inventory() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [adjusting, setAdjusting] = useState<Product | null>(null);
+  const [view, setView] = useState<"stock" | "serials">("stock");
 
   const filter = searchParams.get("low") === "1" ? "low" : searchParams.get("filter") ?? "all";
 
@@ -117,6 +119,14 @@ export default function Inventory() {
   return (
     <>
       {header}
+      <div className="adm-tabs" style={{ marginBottom: 14, display: "inline-flex", gap: 4 }}>
+        <button type="button" className={view === "stock" ? "active" : ""} onClick={() => setView("stock")}>{t("Stock & ledger")}</button>
+        <button type="button" className={view === "serials" ? "active" : ""} onClick={() => setView("serials")}>{t("Serial numbers (warranty units)")}</button>
+      </div>
+      {view === "serials" ? (
+        <InventorySerialsPanel products={products} />
+      ) : (
+      <>
       <section className="adm-kpi-grid">
         <KpiCard label={t("Units on hand")} value={formatNumber(totalUnits, adminLang())} hint={t("{n} products tracked", { n: products.length })} />
         <KpiCard label={t("Retail value")} value={formatMoney(retailValue, adminLang())} hint={t("Stock × selling price")} />
@@ -301,6 +311,8 @@ export default function Inventory() {
           />
         )}
       </Drawer>
+      </>
+      )}
     </>
   );
 }

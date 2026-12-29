@@ -8,6 +8,7 @@ import { placeOrder, type PlaceOrderInput } from "../../../lib/storefrontApi";
 import { trackMetaEvent } from "../../../lib/metaPixel";
 import type { PaymentMethod, PlaceOrderResult } from "../../../lib/types";
 import { errorMessage } from "../../../lib/supabase";
+import { effectiveStock, timbreFor } from "../../../lib/pricing";
 import { slugify } from "../../../lib/format";
 import {
   clearCheckoutIdempotencyKey,
@@ -41,6 +42,8 @@ export default function CheckoutPanel() {
     money,
     openTrack,
     closePanel,
+    capabilities,
+    productById,
   } = ctx;
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -77,11 +80,11 @@ export default function CheckoutPanel() {
   }, [settings.codEnabled, settings.cibEnabled, settings.edahabiaEnabled, settings.bankTransferEnabled]);
 
   const mutation = useMutation({
-    mutationFn: placeOrder,
+    mutationFn: (p: PlaceOrderInput) => placeOrder(p, { allowTrackingFields: capabilities.extendedCatalog }),
     onSuccess: (data, variables) => {
       clearCheckoutIdempotencyKey(variables.idempotency_key);
       setResult(data);
-      trackMetaEvent("Purchase", { content_ids: variables.items.map((i) => i.product_id), content_type: "product", value: data.total, currency: "DZD", order_id: data.orderNumber });
+      trackMetaEvent("Purchase", { content_ids: variables.items.map((i) => i.variant_id || i.product_id), content_type: "product", value: data.total, currency: "DZD", num_items: variables.items.reduce((s, i) => s + i.quantity, 0) }, data.capiEventId || undefined, { user: { phone: normalizeAlgerianPhone(phone) || undefined, email: emailClean || undefined } });
       // Remember the reference on this device so the tracking page can prefill it.
       try {
         const cleanPhone = normalizeAlgerianPhone(phone);
@@ -147,6 +150,12 @@ export default function CheckoutPanel() {
             <span>{t("Livraison", "Delivery", "التوصيل")}</span>
             <span>{money(result.deliveryFee)}</span>
           </div>
+          {(result.timbreAmount ?? 0) > 0 && (
+            <div className="spread">
+              <span>{t("Timbre fiscal", "Stamp duty", "الطابع الجبائي")}</span>
+              <span>{money(result.timbreAmount ?? 0)}</span>
+            </div>
+          )}
         </div>
         <button type="button" className="cta" onClick={openTrack}>
           {t("Suivre ma commande", "Track my order", "تتبع طلبي")}
@@ -175,6 +184,8 @@ export default function CheckoutPanel() {
   const emailClean = email.trim().toLowerCase();
   const needsAddress = !address.relay && !address.pickup;
   const selectedMethodLabel = methodLabels[paymentMethod];
+  const timbrePreview = timbreFor(settings, paymentMethod, Math.max(0, cartSubtotal - discountTotal) + deliveryFee);
+  const totalWithTimbre = orderTotal + timbrePreview;
 
   function validate(): string {
     if (stripControl(fullName, 120).length < 2) {
@@ -207,7 +218,7 @@ export default function CheckoutPanel() {
       );
     }
     for (const entry of bag) {
-      if (entry.quantity > entry.product.stock && !entry.product.preorderEnabled) {
+      if (entry.quantity > effectiveStock(entry.product, entry.variant, productById) && !entry.product.preorderEnabled) {
         return t(
           `Stock insuffisant pour ${entry.product.name}.`,
           `Not enough stock for ${entry.product.name}.`,
@@ -243,7 +254,10 @@ export default function CheckoutPanel() {
             : `Relay pickup${currentCityName ? ` — ${stripControl(currentCityName, 80)}` : ""}`,
       },
       delivery: { method: address.pickup ? "pickup" : address.relay ? "relay" : "home" },
-      items: bag.map((entry) => ({ product_id: entry.product.id, quantity: entry.quantity })),
+      items: bag.map((entry) => ({ product_id: entry.product.id, quantity: entry.quantity, ...(entry.variant ? { variant_id: entry.variant.id } : {}) })),
+      ...(capabilities.extendedCatalog
+        ? { fbp: readCookieSafe("_fbp"), fbc: readCookieSafe("_fbc") }
+        : {}),
       promo_code: promo?.valid ? promo.code ?? promoCode : null,
       payment_method: paymentMethod,
       notes: stripControl(notes, 500) || undefined,
@@ -265,12 +279,13 @@ export default function CheckoutPanel() {
       `${settings.storeName} — ${t("Récapitulatif", "Order summary", "ملخص الطلب")}`,
       `${t("Date", "Date", "التاريخ")}: ${new Date().toLocaleString(langKey === "ar" ? "ar-DZ" : langKey === "en" ? "en-GB" : "fr-DZ")}`,
       "",
-      ...bag.map((entry) => `${entry.quantity} × ${entry.product.name} — ${money(entry.product.price * entry.quantity)}`),
+      ...bag.map((entry) => `${entry.quantity} × ${entry.product.name}${entry.variant ? ` (${entry.variant.label})` : ""} — ${money(entry.unitPrice * entry.quantity)}`),
       "",
       `${t("Sous-total", "Subtotal", "المجموع الجزئي")}: ${money(cartSubtotal)}`,
       ...(discountTotal > 0 ? [`${t("Remise", "Discount", "الخصم")} (${promoCode}): −${money(discountTotal)}`] : []),
       `${t("Livraison", "Delivery", "التوصيل")}: ${money(deliveryFee)}`,
-      `${t("Total", "Total", "المجموع")}: ${money(orderTotal)}`,
+      `${t("Timbre fiscal", "Stamp duty", "الطابع الجبائي")}: ${money(timbrePreview)}`,
+      `${t("Total", "Total", "المجموع")}: ${money(totalWithTimbre)}`,
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -474,9 +489,15 @@ export default function CheckoutPanel() {
           <span>{t("Livraison", "Delivery", "التوصيل")}</span>
           <b>{money(deliveryFee)}</b>
         </div>
+        {timbrePreview > 0 && (
+          <div className="spread">
+            <span>{t("Timbre fiscal (paiement espèces)", "Stamp duty (cash payment)", "الطابع الجبائي (الدفع نقدا)")}</span>
+            <b>{money(timbrePreview)}</b>
+          </div>
+        )}
         <div className="spread total-row">
           <strong>{t("Total", "Total", "المجموع")}</strong>
-          <strong>{money(orderTotal)}</strong>
+          <strong>{money(totalWithTimbre)}</strong>
         </div>
       </div>
 
@@ -508,4 +529,10 @@ export default function CheckoutPanel() {
       </small>
     </form>
   );
+}
+
+function readCookieSafe(name: string): string {
+  if (typeof document === "undefined") return "";
+  const m = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+  return m ? decodeURIComponent(m[1]).slice(0, 120) : "";
 }

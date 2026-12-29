@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import type { ReactNode } from "react";
 import { isSupabaseConfigured } from "./lib/supabase";
 import { ToastProvider } from "./components/Toast";
 import SetupRequired from "./components/SetupRequired";
@@ -13,6 +14,8 @@ import BuildQuotePage from "./features/storefront/BuildQuotePage";
 import { GuidesPage, GuidePage } from "./features/storefront/GuidesPage";
 import ContactPage from "./features/storefront/ContactPage";
 import UnsubscribePage from "./features/storefront/UnsubscribePage";
+import CatalogLandingPage from "./features/storefront/CatalogLandingPage";
+import NewsletterConfirmPage from "./features/storefront/NewsletterConfirmPage";
 import StorefrontShell from "./features/storefront/StorefrontShell";
 import { useSmoothScroll } from "./lib/smoothScroll";
 import { trackMetaEvent } from "./lib/metaPixel";
@@ -45,6 +48,7 @@ const Activity = lazy(() => import("./features/admin/pages/Activity"));
 const Finance = lazy(() => import("./features/admin/pages/Finance"));
 const Landing = lazy(() => import("./features/admin/pages/Landing"));
 const Staff = lazy(() => import("./features/admin/pages/Staff"));
+const Pos = lazy(() => import("./features/admin/pages/Pos"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -88,44 +92,7 @@ export default function App() {
             <AdminAuthProvider>
               <Suspense fallback={<StaffSplash />}>
                 <Routes>
-                <Route path="/" element={<StorefrontPage />} />
-                <Route
-                  path="/product/:slug"
-                  element={
-                    <StorefrontShell>
-                      <ProductPage />
-                    </StorefrontShell>
-                  }
-                />
-                <Route
-                  path="/build"
-                  element={
-                    <StorefrontShell>
-                      <BuildQuotePage />
-                    </StorefrontShell>
-                  }
-                />
-                <Route
-                  path="/track"
-                  element={
-                    <StorefrontShell>
-                      <TrackPage />
-                    </StorefrontShell>
-                  }
-                />
-                <Route
-                  path="/legal/:slug"
-                  element={
-                    <StorefrontShell>
-                      <LegalPage />
-                    </StorefrontShell>
-                  }
-                />
-                <Route path="/legal" element={<Navigate to="/legal/privacy" replace />} />
-                <Route path="/guides" element={<StorefrontShell><GuidesPage /></StorefrontShell>} />
-                <Route path="/guides/:slug" element={<StorefrontShell><GuidePage /></StorefrontShell>} />
-                <Route path="/contact" element={<StorefrontShell><ContactPage /></StorefrontShell>} />
-                <Route path="/unsubscribe" element={<StorefrontShell><UnsubscribePage /></StorefrontShell>} />
+                {renderStorefrontRoutes()}
                 <Route
                   path="/admin/login"
                   element={
@@ -153,6 +120,7 @@ export default function App() {
                     }
                   />
                   <Route path="orders" element={<Orders />} />
+                  <Route path="pos" element={<Pos />} />
                   <Route path="customers" element={<Customers />} />
                   <Route
                     path="catalog"
@@ -238,6 +206,8 @@ export default function App() {
                     }
                   />
                 </Route>
+                <Route path="/en" element={<StripEnRedirect />} />
+                <Route path="/en/*" element={<StripEnRedirect />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </Suspense>
@@ -247,4 +217,35 @@ export default function App() {
       </QueryClientProvider>
     </ErrorBoundary>
   );
+}
+
+function StripEnRedirect() {
+  const location = useLocation();
+  const target = (location.pathname.replace(/^\/en(?=\/|$)/, "") || "/") + location.search + location.hash;
+  return <Navigate to={target} replace />;
+}
+
+function renderStorefrontRoutes(): ReactNode {
+  const prefixes = ["", "/fr", "/ar"];
+  const out: ReactNode[] = [];
+  prefixes.forEach((prefix) => {
+    const home = prefix || "/";
+    const sub = (path: string) => `${prefix}${path}`;
+    out.push(
+      <Route key={`${prefix || "en"}-home`} path={home} element={<StorefrontPage />} />,
+      <Route key={`${prefix || "en"}-product`} path={sub("/product/:slug")} element={<StorefrontShell><ProductPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-cat`} path={sub("/c/:slug")} element={<StorefrontShell><CatalogLandingPage kind="category" /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-brand`} path={sub("/brand/:slug")} element={<StorefrontShell><CatalogLandingPage kind="brand" /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-build`} path={sub("/build")} element={<StorefrontShell><BuildQuotePage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-track`} path={sub("/track")} element={<StorefrontShell><TrackPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-legal-slug`} path={sub("/legal/:slug")} element={<StorefrontShell><LegalPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-legal`} path={sub("/legal")} element={<Navigate to={sub("/legal/privacy")} replace />} />,
+      <Route key={`${prefix || "en"}-guides`} path={sub("/guides")} element={<StorefrontShell><GuidesPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-guide`} path={sub("/guides/:slug")} element={<StorefrontShell><GuidePage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-contact`} path={sub("/contact")} element={<StorefrontShell><ContactPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-unsub`} path={sub("/unsubscribe")} element={<StorefrontShell><UnsubscribePage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-nlconf`} path={sub("/newsletter-confirm")} element={<StorefrontShell><NewsletterConfirmPage /></StorefrontShell>} />,
+    );
+  });
+  return out;
 }

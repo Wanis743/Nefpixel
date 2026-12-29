@@ -8,13 +8,15 @@ import { errorMessage } from "../../lib/supabase";
 import { safeMailto, safeSocialUrl, safeTelHref, safeWhatsAppUrl } from "../../lib/security";
 import { useStorefront } from "./StorefrontContext";
 import { localized } from "../../lib/format";
+import { trackMetaEvent } from "../../lib/metaPixel";
 
 export default function Footer() {
-  const { settings, t, langKey, openPanel, openTrack, legalPages, wilayas } = useStorefront();
+  const { settings, t, langKey, openPanel, openTrack, legalPages, wilayas, to, categories } = useStorefront();
   const toast = useToast();
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [needConfirm, setNeedConfirm] = useState(false);
 
   const enabledPayments = [
     settings.codEnabled && t("Paiement à la livraison", "Cash on delivery", "الدفع عند الاستلام"),
@@ -29,10 +31,16 @@ export default function Footer() {
     setBusy(true);
     setDone(false);
     try {
-      await subscribeNewsletter(email.trim(), langKey, "footer");
+      const res = await subscribeNewsletter(email.trim(), langKey, "footer");
       setDone(true);
+      setNeedConfirm(Boolean(res.requiresConfirmation));
       setEmail("");
-      toast.push(t("Inscription confirmée.", "You are subscribed.", "تم تأكيد الاشتراك."));
+      trackMetaEvent("Lead", { content_name: "newsletter_signup" });
+      toast.push(
+        res.requiresConfirmation
+          ? t("Vérifiez votre boîte mail pour confirmer votre inscription.", "Check your inbox to confirm your subscription.", "تحقق من بريدك الإلكتروني لتأكيد اشتراكك.")
+          : t("Inscription confirmée.", "You are subscribed.", "تم تأكيد الاشتراك."),
+      );
     } catch (err) {
       toast.push(errorMessage(err), "error");
     } finally {
@@ -62,7 +70,7 @@ export default function Footer() {
       <div className="shell">
         <div className="bottom">
           <div>
-            <Logo name={settings.storeName} logoUrl={settings.logoUrl} />
+            <Logo name={settings.storeName} logoUrl={settings.logoUrl} to={to("/")} />
             <h3>{localized(settings.tagline, langKey)}</h3>
             <p>
               {t(
@@ -154,23 +162,32 @@ export default function Footer() {
             </form>
             {done && (
               <small role="status">
-                {t("Merci, votre inscription est enregistrée.", "Thanks, your subscription is saved.", "شكرا، تم حفظ اشتراكك.")}
+                {needConfirm
+                  ? t("Un e-mail de confirmation vous a été envoyé. Cliquez sur le lien dans le message pour activer votre inscription.", "A confirmation email has been sent — click the link inside to activate your subscription.", "تم إرسال رابط تأكيد إلى بريدك الإلكتروني — انقر عليه لتفعيل اشتراكك.")
+                  : t("Merci, votre inscription est enregistrée.", "Thanks, your subscription is saved.", "شكرا، تم حفظ اشتراكك.")}
               </small>
             )}
           </div>
         </div>
+        {categories.length > 0 && (
+          <nav className="row wrap" aria-label={t("Catégories du catalogue", "Catalog categories", "فئات المتجر")} style={{ gap: 8, padding: "14px 0", borderTop: "1px solid rgba(0,0,0,.06)" }}>
+            {categories.slice(0, 18).map((c) => (
+              <Link key={c.id} className="chip sm" to={to(`/c/${c.slug}`)}>{catLabel(c.name, langKey)}</Link>
+            ))}
+          </nav>
+        )}
         <div className="spread legal wrap">
           <small>
             © {new Date().getFullYear()} {settings.storeName}
           </small>
           <small className="row legal-links">
             {legalPages.map((page) => (
-              <Link key={page.slug} to={`/legal/${page.slug}`}>
+              <Link key={page.slug} to={to(`/legal/${page.slug}`)}>
                 {localized(page.title, langKey)}
               </Link>
             ))}
-            <Link to="/guides">{t("Guides d’achat", "Guides", "الأدلة")}</Link>
-            <Link to="/contact">{t("Contact", "Contact", "اتصل بنا")}</Link>
+            <Link to={to("/guides")}>{t("Guides d’achat", "Guides", "الأدلة")}</Link>
+            <Link to={to("/contact")}>{t("Contact", "Contact", "اتصل بنا")}</Link>
             <Link to="/admin" className="row">
               {t("Espace équipe", "Staff access", "فضاء الفريق")} <ArrowRight className="dir" />
             </Link>
@@ -179,4 +196,8 @@ export default function Footer() {
       </div>
     </footer>
   );
+}
+
+function catLabel(name: { fr: string; en: string; ar: string }, langKey: string): string {
+  return langKey === "ar" ? name.ar : langKey === "en" ? name.en : name.fr;
 }

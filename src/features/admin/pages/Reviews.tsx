@@ -5,6 +5,7 @@ import {
   deleteReview,
   fetchAllReviews,
   fetchReviewProductNames,
+  fetchReviewImagesMap,
   updateReviewStatus,
 } from "../../../lib/adminApi";
 import { formatDate, formatNumber, timeAgo } from "../../../lib/format";
@@ -27,6 +28,7 @@ export default function Reviews() {
   const [deleteTarget, setDeleteTarget] = useState<Review | null>(null);
 
   const reviewsQuery = useQuery({ queryKey: ["admin", "reviews"], queryFn: fetchAllReviews });
+  const reviewImagesQuery = useQuery({ queryKey: ["admin", "review-images"], queryFn: fetchReviewImagesMap });
   const productsQuery = useQuery({ queryKey: ["admin", "review-product-names"], queryFn: fetchReviewProductNames });
 
   const productById = useMemo(
@@ -216,6 +218,19 @@ export default function Reviews() {
                   </div>
                 </div>
                 <p className="adm-review-body">{review.body}</p>
+                {(() => {
+                  const imgs = (review.images && review.images.length ? review.images : reviewImagesQuery.data?.get(review.id) || []);
+                  if (!imgs.length) return null;
+                  return (
+                    <div className="row wrap" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                      {imgs.map((src) => (
+                        <a key={src} href={src} target="_blank" rel="noopener noreferrer">
+                          <img src={src} alt="" loading="lazy" style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid #e5e5e8" }} />
+                        </a>
+                      ))}
+                    </div>
+                  );
+                })()}
               </article>
             );
           })}

@@ -13,6 +13,9 @@ import { useToast } from "../../../components/Toast";
 import { Badge, ConfirmDialog, EmptyState, ErrorBlock, KpiCard, LoadingBlock, PageHeader, Pagination } from "../ui";
 import { SUBSCRIBER_STATUS_LABEL } from "../status";
 import { adminLang, t } from "../i18n";
+import { useAdminAuth } from "../AdminAuth";
+import { CampaignsPanel, EmailSettingsOutboxPanel } from "../components/NewsletterCampaignsPanel";
+import { getSubscriberConfirmLinks } from "../../../lib/adminApi";
 
 const PAGE_SIZE = 12;
 const LOCALE_LABEL: Record<string, string> = { fr: "Français", en: "English", ar: "العربية" };
@@ -20,12 +23,24 @@ const LOCALE_LABEL: Record<string, string> = { fr: "Français", en: "English", a
 export default function Newsletter() {
   const queryClient = useQueryClient();
   const toast = useToast();
+  const { canManage } = useAdminAuth();
+  const [topTab, setTopTab] = useState<"subscribers" | "campaigns" | "email">("subscribers");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<SubscriberStatus | "all">("all");
   const [page, setPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<Subscriber | null>(null);
 
   const query = useQuery({ queryKey: ["admin", "subscribers"], queryFn: fetchAllSubscribers });
+  const confirmLinksQuery = useQuery({
+    queryKey: ["admin", "subscriber-confirm-links"],
+    queryFn: () => getSubscriberConfirmLinks(200),
+    enabled: topTab === "subscribers" && (query.data ?? []).some((s) => s.confirmed === false),
+    retry: false,
+  });
+  const confirmLinkMap = useMemo(
+    () => new Map((confirmLinksQuery.data ?? []).map((x) => [x.id, x.confirm_url])),
+    [confirmLinksQuery.data],
+  );
 
   const statusMutation = useMutation({
     mutationFn: (input: { id: string; status: SubscriberStatus }) =>
@@ -89,32 +104,33 @@ export default function Newsletter() {
       title={t("Newsletter")}
       subtitle={t("Subscribers collected from the storefront footer and checkout.")}
       actions={
-        <button type="button" className="adm-btn ghost" onClick={exportCsv} disabled={!filtered.length}>
+        topTab === "subscribers" ? <button type="button" className="adm-btn ghost" onClick={exportCsv} disabled={!filtered.length}>
           <Download /> {t("Export CSV")}</button>
+          : undefined
       }
     />
   );
 
-  if (query.isLoading) {
-    return (
-      <>
-        {header}
-        <LoadingBlock label={t("Loading subscribers…")} variant="kpi-table" />
-      </>
-    );
-  }
-  if (query.isError) {
-    return (
-      <>
-        {header}
-        <ErrorBlock message={errorMessage(query.error)} onRetry={() => void query.refetch()} />
-      </>
-    );
-  }
-
   return (
     <>
       {header}
+      <div className="row wrap" style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+        {([
+          ["subscribers", t("Subscribers")],
+          ["campaigns", t("Campaigns")],
+          ["email", t("Email settings & outbox")],
+        ] as const).map(([id, label]) => (
+          <button key={id} type="button" className={"adm-btn sm " + (topTab === id ? "primary" : "ghost")} onClick={() => setTopTab(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {topTab === "campaigns" && <CampaignsPanel canManage={canManage} />}
+      {topTab === "email" && <EmailSettingsOutboxPanel canManage={canManage} />}
+      {topTab === "subscribers" && (
+        query.isLoading ? <LoadingBlock label={t("Loading subscribers…")} variant="kpi-table" /> :
+        query.isError ? <ErrorBlock message={errorMessage(query.error)} onRetry={() => void query.refetch()} /> : (
+        <>
       <section className="adm-kpi-grid">
         <KpiCard label={t("Active subscribers")} value={formatNumber(subscribed.length, adminLang())} hint={t("Subscribed to updates")} />
         <KpiCard label={t("Unsubscribed")} value={formatNumber(unsubscribed.length, adminLang())} hint={t("Opted out")} />
@@ -204,6 +220,7 @@ export default function Newsletter() {
                       <Badge tone={subscriber.status === "subscribed" ? "green" : "gray"}>
                         {SUBSCRIBER_STATUS_LABEL[subscriber.status]}
                       </Badge>
+                      {subscriber.confirmed === false && <Badge tone="amber">{t("Unconfirmed")}</Badge>}
                     </td>
                     <td>
                       <b>{formatDate(subscriber.createdAt, adminLang())}</b>
@@ -229,6 +246,20 @@ export default function Newsletter() {
                             <UserPlus /> {t("Resubscribe")}</>
                         )}
                       </button>
+                      {subscriber.confirmed === false && confirmLinkMap.get(subscriber.id) && (
+                        <button
+                          type="button"
+                          className="adm-btn ghost sm"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(confirmLinkMap.get(subscriber.id)!).then(
+                              () => toast.push(t("Confirmation link copied.")),
+                              () => toast.push(confirmLinkMap.get(subscriber.id)!),
+                            );
+                          }}
+                        >
+                          {t("Copy confirm link")}
+                        </button>
+                      )}
                       <button type="button" className="adm-icon-btn danger" aria-label={`Delete ${subscriber.email}`} onClick={() => setDeleteTarget(subscriber)}>
                         <Trash2 />
                       </button>
@@ -241,6 +272,9 @@ export default function Newsletter() {
         )}
         <Pagination page={currentPage} pageCount={pageCount} total={filtered.length} onChange={setPage} />
       </div>
+        </>
+        )
+      )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

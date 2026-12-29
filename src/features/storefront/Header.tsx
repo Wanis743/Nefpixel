@@ -30,6 +30,8 @@ export default function Header() {
     langKey,
     lang,
     setLang,
+    to,
+    viewProduct,
     t,
     panel,
     openPanel,
@@ -42,6 +44,7 @@ export default function Header() {
     openTrack,
   } = ctx;
   const [drop, setDrop] = useState("");
+  const [activeIdx, setActiveIdx] = useState(-1);
   const headerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -101,7 +104,7 @@ export default function Header() {
           <button type="button" className="mobile" aria-label={t("Menu", "Menu", "القائمة")} onClick={() => openPanel("menu")}>
             <Menu />
           </button>
-          <Logo name={settings.storeName} logoUrl={settings.logoUrl} onClick={closeDrop} />
+          <Logo name={settings.storeName} logoUrl={settings.logoUrl} onClick={closeDrop} to={to("/")} />
           <form
             className="search"
             role="search"
@@ -123,6 +126,28 @@ export default function Header() {
               onChange={(e) => {
                 setQuery(e.target.value);
                 setDrop("search");
+              }}
+              aria-expanded={drop === "search"}
+              aria-autocomplete="list"
+              aria-activedescendant={activeIdx >= 0 && searchResults[activeIdx] ? `np-sugg-${searchResults[activeIdx].id}` : undefined}
+              onKeyDown={(e) => {
+                const list = searchResults.slice(0, 5);
+                if (e.key === "ArrowDown" && list.length) {
+                  e.preventDefault();
+                  setDrop("search");
+                  setActiveIdx((i) => (i + 1) % list.length);
+                } else if (e.key === "ArrowUp" && list.length) {
+                  e.preventDefault();
+                  setActiveIdx((i) => (i <= 0 ? list.length - 1 : i - 1));
+                } else if (e.key === "Escape") {
+                  setDrop("");
+                  setActiveIdx(-1);
+                } else if (e.key === "Enter" && drop === "search" && activeIdx >= 0 && list[activeIdx]) {
+                  e.preventDefault();
+                  setDrop("");
+                  setActiveIdx(-1);
+                  viewProduct(list[activeIdx].id);
+                }
               }}
               onFocus={() => setDrop("search")}
               onClick={() => setDrop("search")}
@@ -148,8 +173,10 @@ export default function Header() {
                     ? t("Résultats", "Results", "النتائج")
                     : t("Suggestions", "Suggestions", "اقتراحات")}
                 </b>
-                {searchResults.slice(0, 5).map((product) => (
-                  <MiniProduct key={product.id} product={product} />
+                {searchResults.slice(0, 5).map((product, idx) => (
+                  <div key={product.id} id={`np-sugg-${product.id}`} role="option" aria-selected={activeIdx === idx} className={activeIdx === idx ? "sugg-active" : ""} onMouseEnter={() => setActiveIdx(idx)}>
+                    <MiniProduct product={product} />
+                  </div>
                 ))}
                 {!searchResults.length ? (
                   <p>{t("Aucun produit trouvé", "No matches", "لا توجد نتائج")}</p>

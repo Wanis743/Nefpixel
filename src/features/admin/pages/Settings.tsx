@@ -12,8 +12,9 @@ import { ImageUpload } from "../ImageUpload";
 import { completeLocalized, LocaleFields } from "../LocaleFields";
 import { adminLocale, t } from "../i18n";
 import Landing from "./Landing";
+import { MarketingSettingsPanel, SystemHealthPanel } from "../components/SettingsExtraTabs";
 
-type SettingsTab = "landing" | "store" | "legal" | "delivery";
+type SettingsTab = "landing" | "store" | "legal" | "delivery" | "marketing" | "system";
 
 export default function Settings() {
   const settingsQuery = useQuery({ queryKey: ["admin", "settings"], queryFn: fetchAdminSettings });
@@ -24,6 +25,8 @@ export default function Settings() {
     { id: "store", label: t("Store & contact") },
     { id: "legal", label: t("Legal, invoices & tax") },
     { id: "delivery", label: t("Delivery, pickup & payments") },
+    { id: "marketing", label: t("Marketing & tracking") },
+    { id: "system", label: t("System & backups") },
   ];
 
   const header = (
@@ -81,15 +84,17 @@ export default function Settings() {
         </div>
       )}
       {/* Keep the store settings form mounted so switching tabs never loses unsaved input. */}
-      <div style={{ display: tab === "landing" ? "none" : "block" }}>
+      <div style={{ display: tab === "landing" || tab === "marketing" || tab === "system" ? "none" : "block" }}>
         <StoreSettingsForm
           key={settingsQuery.data.updatedAt}
           settings={settingsQuery.data}
-          activeTab={tab === "landing" ? "store" : tab}
+          activeTab={tab === "landing" || tab === "marketing" || tab === "system" ? "store" : tab}
           onTabChange={setTab}
         />
       </div>
       {tab === "landing" && <Landing embedded />}
+      {tab === "marketing" && <MarketingSettingsPanel />}
+      {tab === "system" && <SystemHealthPanel />}
     </>
   );
 }
@@ -120,6 +125,11 @@ function StoreSettingsForm({
   const [pickupEnabled, setPickupEnabled] = useState(settings.pickupEnabled);
   const [pickupInstructions, setPickupInstructions] = useState(settings.pickupInstructions || "");
   const [taxEnabled, setTaxEnabled] = useState(settings.taxEnabled);
+  const [timbreEnabled, setTimbreEnabled] = useState(settings.timbreEnabled);
+  const [timbreThreshold, setTimbreThreshold] = useState(String(settings.timbreThreshold ?? 0));
+  const [timbreRatePercent, setTimbreRatePercent] = useState(String(settings.timbreRatePercent ?? 0));
+  const [timbreFixedAmount, setTimbreFixedAmount] = useState(String(settings.timbreFixedAmount ?? 0));
+  const [timbreMaxAmount, setTimbreMaxAmount] = useState(String(settings.timbreMaxAmount ?? 0));
   const [taxRatePercent, setTaxRatePercent] = useState(String(settings.taxRatePercent || 19));
   const [quoteValidityHours, setQuoteValidityHours] = useState(String(settings.quoteValidityHours || 48));
   const [nisNumber, setNisNumber] = useState(settings.nisNumber || "");
@@ -203,6 +213,11 @@ function StoreSettingsForm({
       pickupEnabled,
       pickupInstructions: pickupInstructions.trim(),
       taxEnabled,
+      timbreEnabled,
+      timbreThreshold: Number(timbreThreshold || 0),
+      timbreRatePercent: Number(timbreRatePercent || 0),
+      timbreFixedAmount: Number(timbreFixedAmount || 0),
+      timbreMaxAmount: Number(timbreMaxAmount || 0),
       taxRatePercent: Math.min(100, Math.max(0, Number(taxRatePercent) || 0)),
       quoteValidityHours: Math.max(1, Math.min(720, Math.round(Number(quoteValidityHours) || 48))),
       nisNumber: nisNumber.trim(),
@@ -381,6 +396,19 @@ function StoreSettingsForm({
                   {t("Quote validity (hours)")}<input type="number" min="1" max="720" value={quoteValidityHours} onChange={(e) => setQuoteValidityHours(e.target.value)} />
                   <small className="adm-hint">{t("How long a printed Devis price quote stays valid (hardware prices change quickly). Default 48h.")}</small>
                 </label>
+              </div>
+              <div className="adm-card" style={{ padding: 12, marginTop: 8, display: "grid", gap: 8 }}>
+                <label className="adm-check-row">
+                  <input type="checkbox" checked={timbreEnabled} onChange={(e) => setTimbreEnabled(e.target.checked)} /> <b>{t("Enable stamp duty (Timbre fiscal) on cash / COD orders")}</b>
+                </label>
+                <small className="adm-hint">{t("Added to order totals at checkout and printed as a separate line on invoices, receipts and Avoirs. Electronic payments (CIB / Edahabia / transfer) are exempt.")}</small>
+                <div className="adm-form-row" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 8 }}>
+                  <label>{t("Minimum total to apply (DZD, 0 = all)")}<input type="number" min="0" value={timbreThreshold} onChange={(e) => setTimbreThreshold(e.target.value)} disabled={!timbreEnabled} /></label>
+                  <label>{t("Rate (%) — 0 to use fixed amount")}<input type="number" min="0" step="0.01" value={timbreRatePercent} onChange={(e) => setTimbreRatePercent(e.target.value)} disabled={!timbreEnabled} /></label>
+                  <label>{t("Fixed duty amount (DZD)")}<input type="number" min="0" value={timbreFixedAmount} onChange={(e) => setTimbreFixedAmount(e.target.value)} disabled={!timbreEnabled || Number(timbreRatePercent) > 0} /></label>
+                  <label>{t("Max duty cap (DZD, 0 = no cap)")}<input type="number" min="0" value={timbreMaxAmount} onChange={(e) => setTimbreMaxAmount(e.target.value)} disabled={!timbreEnabled} /></label>
+                </div>
+                <small className="adm-hint">{t("Set your exact statutory threshold/rate with your accountant; duty is rounded to whole dinars and snapshotted on the order.")}</small>
               </div>
             </div>
           </section>

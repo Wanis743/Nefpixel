@@ -1,4 +1,5 @@
 // Self-contained serverless function (no relative imports so Vercel's single-file transpiler runs it cleanly).
+// Localized <head>, canonical/hreflang, JSON-LD and SSR body fallback for /product/:slug and /fr|/ar/product/:slug.
 type Lang = "en" | "fr" | "ar";
 type Localized = Record<Lang, string>;
 
@@ -7,7 +8,7 @@ const DEFAULT_META_DESCRIPTION =
   "Explore custom gaming PCs, components, monitors and accessories from NEFPIXEL in Algeria. Compare builds and prices in DZD.";
 const SLUG_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const HTML_HEADERS = { "Content-Type": "text/html; charset=utf-8" };
+const HTML_HEADERS = { "Content-Type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff" };
 
 let shellCache: { html: string; at: number } | null = null;
 let metaCache: { brands: Map<string, string>; storeName: string; at: number } | null = null;
@@ -46,9 +47,21 @@ function truncateMeta(text: string, maxLength = 158): string {
   return `${(lastSpace > maxLength * 0.6 ? slice.slice(0, lastSpace) : slice).trim()}…`;
 }
 
-function pickLocalized(value: Localized | undefined, lang: Lang): string {
+function pickLocalized(value: Partial<Localized> | undefined, lang: Lang): string {
   if (!value) return "";
   return value[lang] || value.en || value.fr || value.ar || "";
+}
+
+function parseLang(raw: string | null): Lang {
+  return raw === "fr" || raw === "ar" ? raw : "en";
+}
+
+function langPrefix(lang: Lang): string {
+  return lang === "fr" ? "/fr" : lang === "ar" ? "/ar" : "";
+}
+
+function langHref(origin: string, slug: string, lang: Lang): string {
+  return `${origin}${langPrefix(lang)}/product/${encodeURIComponent(slug)}`;
 }
 
 function productDisplayTitle(productName: string, brandName: string): string {
@@ -56,57 +69,6 @@ function productDisplayTitle(productName: string, brandName: string): string {
   const brand = brandName.trim();
   if (!brand || name.toLowerCase().includes(brand.toLowerCase())) return name;
   return `${brand} ${name}`;
-}
-
-function productMetaDescription(
-  product: { name: string; shortDescription: Localized; description: Localized; specs: string[]; price: number },
-  brandName: string,
-): string {
-  const short = pickLocalized(product.shortDescription, "en");
-  const full = pickLocalized(product.description, "en");
-  const specs = (product.specs || []).slice(0, 4).join(", ");
-  let base = short || full;
-  if (base.length < 40 && specs) base = `${base}${base ? " — " : ""}${specs}`;
-  if (!base) base = `${brandName ? `${brandName} ` : ""}${product.name}`;
-  return truncateMeta(`${base} · ${Math.round(product.price).toLocaleString("en-US")} DZD`, 158);
-}
-
-function buildProductJsonLd(input: {
-  product: {
-    name: string; sku: string; price: number; stock: number; preorder_enabled?: boolean;
-    imageUrl: string | null; gallery: string[]; shortDescription: Localized; description: Localized;
-  };
-  url: string;
-  origin: string;
-  brandName: string;
-}): Record<string, unknown> {
-  const { product, url, origin, brandName } = input;
-  const rawImages = [product.imageUrl, ...(product.gallery || [])].filter(
-    (src): src is string => Boolean(src && src.trim()),
-  );
-  const images = Array.from(new Set(rawImages.map((src) => toAbsoluteUrl(src, origin))));
-  const description = truncateMeta(
-    pickLocalized(product.description, "en") || pickLocalized(product.shortDescription, "en") || product.name,
-    300,
-  );
-  return {
-    "@context": "https://schema.org",
-    "@type": "Product",
-    name: product.name,
-    sku: product.sku,
-    url,
-    description,
-    image: images.length ? images : [toAbsoluteUrl(null, origin)],
-    ...(brandName ? { brand: { "@type": "Brand", name: brandName } } : {}),
-    offers: {
-      "@type": "Offer",
-      url,
-      priceCurrency: "DZD",
-      price: String(Math.max(0, Math.round(product.price))),
-      availability: product.stock > 0 ? "https://schema.org/InStock" : product.preorder_enabled ? "https://schema.org/PreOrder" : "https://schema.org/OutOfStock",
-      itemCondition: "https://schema.org/NewCondition",
-    },
-  };
 }
 
 function getSupabaseConfig(): { url: string; anonKey: string } | null {
@@ -120,6 +82,7 @@ async function fetchShellHtml(request: Request): Promise<string> {
   if (shellCache && Date.now() - shellCache.at < CACHE_TTL_MS) return shellCache.html;
   const proto = request.headers.get("x-forwarded-proto") || "https";
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
+  // Always fetch root "/" (SPA fallback), never /product/... (would recurse).
   const shellOrigin = host ? `${proto}://${host}` : DEFAULT_SITE_ORIGIN;
   const response = await fetch(`${shellOrigin}/`, {
     headers: { accept: "text/html" },
@@ -155,156 +118,239 @@ async function getStoreMeta(config: { url: string; anonKey: string }) {
   return metaCache;
 }
 
-function stripDefaultHeadTags(html: string): string {
-  return html
+function applyHtmlLangDir(html: string, lang: Lang): string {
+  const dir = lang === "ar" ? "rtl" : "ltr";
+  return html.replace(/<html\b[^>]*>/i, `<html lang="${lang}" dir="${dir}">`);
+}
+
+function injectHeadAndBody(shell: string, lang: Lang, tags: string, bodyMarkup: string): string {
+  let html = shell
     .replace(/<title>[\s\S]*?<\/title>/i, "")
     .replace(/\s*<meta\s+name="description"[^>]*>/gi, "")
     .replace(/\s*<link\s+rel="canonical"[^>]*>/gi, "")
+    .replace(/\s*<link\s+rel="alternate"[^>]*>/gi, "")
     .replace(/\s*<meta\s+property="og:[^"]*"[^>]*>/gi, "")
     .replace(/\s*<meta\s+name="twitter:[^"]*"[^>]*>/gi, "")
     .replace(/\s*<meta\s+name="robots"[^>]*>/gi, "");
+  html = applyHtmlLangDir(html, lang);
+  html = html.replace(/<\/head>/i, () => `    ${tags}\n  </head>`);
+  if (bodyMarkup && html.includes('<div id="root">')) {
+    html = html.replace('<div id="root">', () => `<div id="root">${bodyMarkup}`);
+  } else if (bodyMarkup) {
+    html = html.replace(/<div id="root"\s*><\/div>/i, () => `<div id="root">${bodyMarkup}</div>`);
+  }
+  return html;
 }
 
-function buildTagsForProduct(
-  row: Record<string, unknown>,
-  brandName: string,
-  storeName: string,
-  canonicalOrigin: string,
+function buildSsrBody(
+  input: { name: string; skuLabel: string; brandName: string; price: number; stock: number; preorder: boolean; imageUrl: string; description: string; specs: string[] },
+  origin: string,
+  lang: Lang,
 ): string {
-  const slug = String(row.slug || "");
-  const canonicalUrl = `${canonicalOrigin}/product/${encodeURIComponent(slug)}`;
-  const name = productDisplayTitle(String(row.name || slug), brandName);
-  const title = `${name} — ${storeName}`;
-
-  const toL = (raw: unknown): Localized => {
-    const obj = (raw || {}) as Partial<Localized>;
-    return { en: obj.en || "", fr: obj.fr || "", ar: obj.ar || "" };
-  };
-
-  const productShape = {
-    name,
-    sku: String(row.sku || ""),
-    shortDescription: toL(row.short_description),
-    description: toL(row.description),
-    specs: Array.isArray(row.specs) ? (row.specs as string[]) : [],
-    price: Number(row.price) || 0,
-    stock: Number(row.stock) || 0,
-    preorder_enabled: Boolean(row.preorder_enabled),
-    imageUrl: (row.image_url as string | null) ?? null,
-    gallery: Array.isArray(row.gallery) ? (row.gallery as string[]) : [],
-  };
-  const description = productMetaDescription(productShape, brandName);
-  const imageUrl = toAbsoluteUrl(productShape.imageUrl, canonicalOrigin);
-
-  const jsonLd = buildProductJsonLd({ product: productShape, url: canonicalUrl, origin: canonicalOrigin, brandName });
-
-  const meta = [
-    `<title>${escapeHtml(title)}</title>`,
-    `<meta name="description" content="${escapeHtml(description)}" />`,
-    `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />`,
-    `<meta property="og:site_name" content="${escapeHtml(storeName)}" />`,
-    `<meta property="og:type" content="product" />`,
-    `<meta property="og:title" content="${escapeHtml(title)}" />`,
-    `<meta property="og:description" content="${escapeHtml(description)}" />`,
-    `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`,
-    `<meta property="og:image" content="${escapeHtml(imageUrl)}" />`,
-    `<meta property="og:image:alt" content="${escapeHtml(name)}" />`,
-    `<meta property="product:price:amount" content="${escapeHtml(String(Math.round(productShape.price)))}" />`,
-    `<meta property="product:price:currency" content="DZD" />`,
-    `<meta property="og:locale" content="en_US" />`,
-    `<meta property="og:locale:alternate" content="fr_DZ" />`,
-    `<meta property="og:locale:alternate" content="ar_DZ" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
-    `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
-    `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />`,
-  ];
-  return `${meta.join("\n    ")}\n    <script type="application/ld+json">${jsonForScript(jsonLd)}</script>`;
-}
-
-function buildNotFoundTags(storeName: string): string {
-  const title = `Product not found — ${storeName}`;
-  return [
-    `<title>${escapeHtml(title)}</title>`,
-    `<meta name="description" content="${escapeHtml(DEFAULT_META_DESCRIPTION)}" />`,
-    `<meta name="robots" content="noindex, follow" />`,
-    `<meta property="og:site_name" content="${escapeHtml(storeName)}" />`,
-    `<meta property="og:type" content="website" />`,
-    `<meta property="og:title" content="${escapeHtml(title)}" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
-  ].join("\n    ");
-}
-
-function injectTags(shell: string, tags: string): string {
-  return stripDefaultHeadTags(shell).replace(/<\/head>/i, () => `    ${tags}\n  </head>`);
-}
-
-function fallbackShellHtml(tags: string): string {
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    ${tags}
-  </head>
-  <body>
-    <p><a href="/">Continue to NEFPIXEL store</a></p>
-  </body>
-</html>`;
-}
-
-function htmlResponse(html: string, status: number, cacheControl: string, noindex = false): Response {
-  const headers: Record<string, string> = { ...HTML_HEADERS, "Cache-Control": cacheControl };
-  if (noindex) headers["X-Robots-Tag"] = "noindex, follow";
-  return new Response(html, { status, headers });
+  const labels = {
+    en: { back: "Back to store", sku: "SKU", inStock: "In stock", out: "Out of stock", pre: "Available on pre-order", price: "Price" },
+    fr: { back: "Retour à la boutique", sku: "Référence", inStock: "En stock", out: "Indisponible", pre: "Disponible sur commande", price: "Prix" },
+    ar: { back: "العودة إلى المتجر", sku: "المرجع", inStock: "متوفر", out: "غير متوفر", pre: "متاح بالطلب المسبق", price: "السعر" },
+  }[lang];
+  const status = input.stock > 0 ? labels.inStock : input.preorder ? labels.pre : labels.out;
+  const specs = input.specs.length ? `<ul>${input.specs.slice(0, 12).map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ul>` : "";
+  const homeUrl = `${origin}${langPrefix(lang) || "/"}`;
+  return `<main class="shell product-page" dir="${lang === "ar" ? "rtl" : "ltr"}" style="padding:24px;max-width:960px;margin:0 auto">
+      <p><a href="${escapeHtml(homeUrl)}">${escapeHtml(labels.back)}</a></p>
+      <h1>${escapeHtml(input.name)}</h1>
+      <p><strong>${escapeHtml(input.brandName)}</strong> · ${escapeHtml(labels.sku)}: ${escapeHtml(input.skuLabel)}</p>
+      ${input.imageUrl ? `<img src="${escapeHtml(input.imageUrl)}" alt="${escapeHtml(input.name)}" style="max-width:360px;height:auto" />` : ""}
+      <p><strong>${escapeHtml(labels.price)}: ${Math.round(input.price).toLocaleString("en-US")} DZD</strong> — ${escapeHtml(status)}</p>
+      ${input.description ? `<p>${escapeHtml(input.description)}</p>` : ""}
+      ${specs}
+    </main>`;
 }
 
 export async function GET(request: Request): Promise<Response> {
   try {
-    const slug = new URL(request.url, "http://localhost").searchParams.get("slug") || "";
+    const params = new URL(request.url, "http://localhost").searchParams;
+    const slug = params.get("slug") || "";
+    const lang = parseLang(params.get("lang"));
     const config = getSupabaseConfig();
     const canonicalOrigin = (process.env.PUBLIC_SITE_URL || DEFAULT_SITE_ORIGIN).replace(/\/+$/, "");
 
-    const defaultMeta = { brands: new Map<string, string>(), storeName: "NEFPIXEL", at: 0 };
     const [shellResult, metaResult] = await Promise.allSettled([
       fetchShellHtml(request),
-      config ? getStoreMeta(config) : Promise.resolve(defaultMeta),
+      config ? getStoreMeta(config) : Promise.resolve({ brands: new Map<string, string>(), storeName: "NEFPIXEL", at: 0 }),
     ]);
     const shell = shellResult.status === "fulfilled" ? shellResult.value : "";
-    const meta = metaResult.status === "fulfilled" ? metaResult.value : defaultMeta;
+    const meta = metaResult.status === "fulfilled" ? metaResult.value : { brands: new Map<string, string>(), storeName: "NEFPIXEL", at: 0 };
 
     if (!SLUG_RE.test(slug) || !config) {
-      const tags = buildNotFoundTags(meta.storeName);
-      return htmlResponse(shell ? injectTags(shell, tags) : fallbackShellHtml(tags), 404, "public, s-maxage=60", true);
+      const title = lang === "fr" ? `Produit introuvable — ${meta.storeName}` : lang === "ar" ? `المنتج غير موجود — ${meta.storeName}` : `Product not found — ${meta.storeName}`;
+      const tags = `<title>${escapeHtml(title)}</title>\n<meta name="robots" content="noindex, follow" />\n<meta name="description" content="${escapeHtml(DEFAULT_META_DESCRIPTION)}" />`;
+      const html = shell ? injectHeadAndBody(shell, lang, tags, "") : fallbackHtml(lang, tags, "");
+      return new Response(html, { status: 404, headers: { ...HTML_HEADERS, "Cache-Control": "public, s-maxage=60", "X-Robots-Tag": "noindex, follow" } });
     }
 
     const headers = { apikey: config.anonKey, Authorization: `Bearer ${config.anonKey}` };
-    const productRes = await fetch(
-      `${config.url}/rest/v1/products?select=name,slug,sku,price,stock,image_url,gallery,short_description,description,specs,brand_id,preorder_enabled&slug=eq.${encodeURIComponent(slug)}&status=eq.active&limit=1`,
-      { headers, signal: AbortSignal.timeout(8000) },
-    );
+    const fetchProduct = (cols: string) =>
+      fetch(`${config.url}/rest/v1/products?select=${cols}&slug=eq.${encodeURIComponent(slug)}&status=eq.active&limit=1`, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+
+    let productRes = await fetchProduct("name,slug,sku,price,stock,image_url,gallery,short_description,description,specs,brand_id,preorder_enabled,gtin,mpn");
+    if (!productRes.ok) {
+      productRes = await fetchProduct("name,slug,sku,price,stock,image_url,gallery,short_description,description,specs,brand_id,preorder_enabled");
+    }
 
     if (productRes.ok) {
       const rows = (await productRes.json()) as Record<string, unknown>[];
       const row = rows[0];
       if (row) {
         const brandName = meta.brands.get(String(row.brand_id || "")) || "";
-        const tags = buildTagsForProduct(row, brandName, meta.storeName, canonicalOrigin);
-        return htmlResponse(
-          shell ? injectTags(shell, tags) : fallbackShellHtml(tags),
-          200,
-          "public, s-maxage=300, stale-while-revalidate=86400",
+        const shortDesc = { en: "", fr: "", ar: "", ...((row.short_description as Partial<Localized>) || {}) };
+        const fullDesc = { en: "", fr: "", ar: "", ...((row.description as Partial<Localized>) || {}) };
+        const specs = Array.isArray(row.specs) ? (row.specs as string[]) : [];
+        const price = Number(row.price) || 0;
+        const stock = Number(row.stock) || 0;
+        const preorder = Boolean(row.preorder_enabled);
+        const name = productDisplayTitle(String(row.name || slug), brandName);
+        const canonicalUrl = langHref(canonicalOrigin, slug, lang);
+        const imageUrl = toAbsoluteUrl((row.image_url as string | null) ?? null, canonicalOrigin);
+
+        let descBase = pickLocalized(shortDesc, lang) || pickLocalized(fullDesc, lang);
+        if (descBase.length < 40 && specs.length) descBase = `${descBase}${descBase ? " — " : ""}${specs.slice(0, 4).join(", ")}`;
+        if (!descBase) descBase = `${brandName ? `${brandName} ` : ""}${String(row.name || slug)}`;
+        const description = truncateMeta(`${descBase} · ${Math.round(price).toLocaleString("en-US")} DZD`, 158);
+
+        let offers: Record<string, unknown> = {
+          "@type": "Offer",
+          url: canonicalUrl,
+          priceCurrency: "DZD",
+          price: String(Math.max(0, Math.round(price))),
+          availability: stock > 0 ? "https://schema.org/InStock" : preorder ? "https://schema.org/PreOrder" : "https://schema.org/OutOfStock",
+          itemCondition: "https://schema.org/NewCondition",
+        };
+        try {
+          const vr = await fetch(
+            `${config.url}/rest/v1/product_variants?select=price,stock&product_id=eq.${encodeURIComponent(String(row.id || ""))}&is_active=eq.true&limit=100`,
+            { headers, signal: AbortSignal.timeout(4000) },
+          );
+          if (vr.ok) {
+            const vrows = (await vr.json()) as { price: number; stock: number }[];
+            if (vrows.length > 1) {
+              const prices = vrows.map((v) => Number(v.price) || 0);
+              const anyStock = vrows.some((v) => Number(v.stock) > 0) || stock > 0;
+              offers = {
+                "@type": "AggregateOffer",
+                lowPrice: String(Math.round(Math.min(...prices))),
+                highPrice: String(Math.round(Math.max(...prices))),
+                offerCount: String(vrows.length),
+                priceCurrency: "DZD",
+                url: canonicalUrl,
+                availability: anyStock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+              };
+            } else if (vrows.length === 1) {
+              offers = { ...offers, price: String(Math.max(0, Math.round(Number(vrows[0].price) || price))), availability: Number(vrows[0].stock) > 0 ? "https://schema.org/InStock" : preorder ? "https://schema.org/PreOrder" : "https://schema.org/OutOfStock" };
+            }
+          }
+        } catch {
+          /* optional variants */
+        }
+
+        const gtinRaw = String(row.gtin || "").trim();
+        const rawGallery = Array.isArray(row.gallery) ? (row.gallery as string[]) : [];
+        const extraImgs = Array.from(new Set([row.image_url, ...rawGallery].filter((x): x is string => Boolean(x)).map((s) => toAbsoluteUrl(s, canonicalOrigin))));
+        const jsonLd: Record<string, unknown> = {
+          "@context": "https://schema.org",
+          "@type": "Product",
+          name: String(row.name || slug),
+          sku: String(row.sku || ""),
+          url: canonicalUrl,
+          description: truncateMeta(descBase, 300),
+          image: extraImgs.length ? extraImgs : [imageUrl],
+          inLanguage: lang,
+          ...(brandName ? { brand: { "@type": "Brand", name: brandName } } : {}),
+          offers,
+        };
+        if (/^\d{13}$/.test(gtinRaw)) jsonLd.gtin13 = gtinRaw;
+        else if (/^\d{12}$/.test(gtinRaw)) jsonLd.gtin12 = gtinRaw;
+        else if (/^\d{8}$/.test(gtinRaw)) jsonLd.gtin8 = gtinRaw;
+        else if (/^\d{14}$/.test(gtinRaw)) jsonLd.gtin14 = gtinRaw;
+        if (row.mpn && String(row.mpn).trim()) jsonLd.mpn = String(row.mpn).trim();
+
+        const alternateLinks = (["en", "fr", "ar"] as Lang[])
+          .map((l) => `<link rel="alternate" hreflang="${l}" href="${escapeHtml(langHref(canonicalOrigin, slug, l))}" />`)
+          .join("\n    ");
+        const metaTags = [
+          `<title>${escapeHtml(`${name} — ${meta.storeName}`)}</title>`,
+          `<meta name="description" content="${escapeHtml(description)}" />`,
+          `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />`,
+          alternateLinks,
+          `<link rel="alternate" hreflang="x-default" href="${escapeHtml(langHref(canonicalOrigin, slug, "en"))}" />`,
+          `<meta property="og:site_name" content="${escapeHtml(meta.storeName)}" />`,
+          `<meta property="og:type" content="product" />`,
+          `<meta property="og:title" content="${escapeHtml(name)}" />`,
+          `<meta property="og:description" content="${escapeHtml(description)}" />`,
+          `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`,
+          `<meta property="og:image" content="${escapeHtml(imageUrl)}" />`,
+          `<meta property="og:image:alt" content="${escapeHtml(name)}" />`,
+          `<meta property="product:price:amount" content="${escapeHtml(String(Math.round(price)))}" />`,
+          `<meta property="product:price:currency" content="DZD" />`,
+          `<meta property="og:locale" content="${lang === "ar" ? "ar_DZ" : lang === "fr" ? "fr_DZ" : "en_US"}" />`,
+          `<meta name="twitter:card" content="summary_large_image" />`,
+          `<meta name="twitter:title" content="${escapeHtml(name)}" />`,
+          `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
+          `<meta name="twitter:image" content="${escapeHtml(imageUrl)}" />`,
+          `<script type="application/ld+json">${jsonForScript(jsonLd)}</script>`,
+        ].join("\n    ");
+
+        const ssrBody = buildSsrBody(
+          {
+            name: String(row.name || slug),
+            skuLabel: String(row.sku || slug),
+            brandName,
+            price,
+            stock,
+            preorder,
+            imageUrl,
+            description: pickLocalized(fullDesc, lang) || pickLocalized(shortDesc, lang),
+            specs,
+          },
+          canonicalOrigin,
+          lang,
         );
+
+        const html = shell ? injectHeadAndBody(shell, lang, metaTags, ssrBody) : fallbackHtml(lang, metaTags, ssrBody);
+        return new Response(html, {
+          status: 200,
+          headers: { ...HTML_HEADERS, "Cache-Control": "public, s-maxage=300, stale-while-revalidate=86400" },
+        });
       }
     }
 
-    const tags = buildNotFoundTags(meta.storeName);
-    return htmlResponse(shell ? injectTags(shell, tags) : fallbackShellHtml(tags), 404, "public, s-maxage=60", true);
+    const title = `Product not found — ${meta.storeName}`;
+    const tags = `<title>${escapeHtml(title)}</title>\n<meta name="robots" content="noindex, follow" />`;
+    return new Response(shell ? injectHeadAndBody(shell, lang, tags, "") : fallbackHtml(lang, tags, ""), {
+      status: 404,
+      headers: { ...HTML_HEADERS, "Cache-Control": "public, s-maxage=60", "X-Robots-Tag": "noindex, follow" },
+    });
   } catch (error) {
     console.error("[product-page] handler error:", error);
-    const fallback = fallbackShellHtml(
-      `<title>NEFPIXEL</title>\n    <meta name="description" content="${escapeHtml(DEFAULT_META_DESCRIPTION)}" />`,
-    );
-    return htmlResponse(fallback, 200, "no-store");
+    return new Response(fallbackHtml("en", `<title>NEFPIXEL</title>`, `<p><a href="/">Continue to NEFPIXEL</a></p>`), {
+      status: 200,
+      headers: { ...HTML_HEADERS, "Cache-Control": "no-store" },
+    });
   }
+}
+
+function fallbackHtml(lang: Lang, tags: string, body: string): string {
+  return `<!doctype html>
+<html lang="${lang}" dir="${lang === "ar" ? "rtl" : "ltr"}">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    ${tags}
+  </head>
+  <body>
+    <div id="root">${body}</div>
+  </body>
+</html>`;
 }

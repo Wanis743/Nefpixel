@@ -24,6 +24,7 @@ import CheckoutPanel from "./CheckoutPanel";
 import BuildPanel from "./BuildPanel";
 import { safeMailto, safeSocialUrl, safeTelHref, safeWhatsAppUrl } from "../../../lib/security";
 import { compareRowsForProducts } from "../../../lib/productSpecs";
+import { cartCapFor, nextPriceTier, unitPriceFor } from "../../../lib/pricing";
 import SaveCartBox from "../SaveCartBox";
 export { statusLabel, paymentLabel } from "../orderStatus";
 
@@ -189,6 +190,7 @@ export default function Panels() {
     recent,
     products,
     freeShippingRemaining,
+    productById,
   } = ctx;
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -409,39 +411,61 @@ export default function Panels() {
                   )}
                 </p>
               )}
-              {bag.map(({ product, quantity }) => (
-                <div key={product.id} className="entry">
-                  <MiniProduct product={product} />
-                  <div className="row cart-controls">
-                    <button
-                      type="button"
-                      className="round"
-                      aria-label="−"
-                      onClick={() => updateQuantity(product.id, quantity - 1)}
-                    >
-                      <Minus />
-                    </button>
-                    <b>{quantity}</b>
-                    <button
-                      type="button"
-                      className="round"
-                      aria-label="+"
-                      disabled={quantity >= product.stock}
-                      onClick={() => updateQuantity(product.id, quantity + 1)}
-                    >
-                      <Plus />
-                    </button>
-                    <button
-                      type="button"
-                      className="end round"
-                      aria-label={remove}
-                      onClick={() => updateQuantity(product.id, 0)}
-                    >
-                      <Trash2 />
-                    </button>
+              {bag.map((entry) => {
+                const { product, quantity, variant, unitPrice, key } = entry;
+                const cap = cartCapFor(product, variant, productById);
+                const nextTier = nextPriceTier(product, quantity);
+                const tierHint = nextTier
+                  ? t(
+                      `Encore ${nextTier.minQty - quantity} pour le prix palier de ${money(unitPriceFor(product, variant, nextTier.minQty))}/u`,
+                      `Add ${nextTier.minQty - quantity} more for ${money(unitPriceFor(product, variant, nextTier.minQty))}/unit`,
+                      `أضف ${nextTier.minQty - quantity} للحصول على سعر ${money(unitPriceFor(product, variant, nextTier.minQty))}/وحدة`,
+                    )
+                  : null;
+                return (
+                  <div key={key} className="entry stack" style={{ gap: 6, borderBottom: "1px solid rgba(0,0,0,.07)", paddingBottom: 10 }}>
+                    <div className="row" style={{ justifyContent: "space-between", gap: 8, width: "100%" }}>
+                      <MiniProduct product={product} />
+                    </div>
+                    {(variant || tierHint || product.isBundle) && (
+                      <small className="soft-text" style={{ fontSize: 12 }}>
+                        {variant ? <><b>{variant.label}</b> · </> : null}
+                        <span>{money(unitPrice)} / {t("unité", "unit", "وحدة")}</span>
+                      </small>
+                    )}
+                    {tierHint && <small style={{ color: "#b82255", fontSize: 11 }}>{tierHint}</small>}
+                    <div className="row cart-controls">
+                      <button
+                        type="button"
+                        className="round"
+                        aria-label="−"
+                        onClick={() => updateQuantity(key, quantity - 1)}
+                      >
+                        <Minus />
+                      </button>
+                      <b>{quantity}</b>
+                      <button
+                        type="button"
+                        className="round"
+                        aria-label="+"
+                        disabled={quantity >= cap}
+                        onClick={() => updateQuantity(key, quantity + 1)}
+                      >
+                        <Plus />
+                      </button>
+                      <button
+                        type="button"
+                        className="end round"
+                        aria-label={remove}
+                        onClick={() => updateQuantity(key, 0)}
+                      >
+                        <Trash2 />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
+              <CartCrossSell />
               <div className="spread">
                 <b>{t("Sous-total", "Subtotal", "المجموع الجزئي")}</b>
                 <strong>{money(cartSubtotal)}</strong>
@@ -488,4 +512,47 @@ export default function Panels() {
       </div>
     </dialog>
   );
+}
+
+function CartCrossSell() {
+  const { bag, products, addVariantToCart, t, money, viewProduct } = useStorefront();
+  const suggestions = pickCrossSell(bag.map((b) => b.product), products);
+  if (!suggestions.length) return null;
+  return (
+    <div className="soft" style={{ padding: 12, borderRadius: 12, display: "grid", gap: 8 }}>
+      <b style={{ fontSize: 13 }}>{t("Complétez votre configuration", "Complete your setup", "أكمل تجهيزاتك")}</b>
+      {suggestions.map((p) => (
+        <div key={p.id} className="spread" style={{ gap: 8 }}>
+          <div style={{ minWidth: 0 }}>
+            <button type="button" className="link" style={{ textAlign: "start", fontWeight: 600, fontSize: 13 }} onClick={() => viewProduct(p.id)}>
+              {p.name}
+            </button>
+            <div><small className="soft-text">{money(p.price)}</small></div>
+          </div>
+          <button
+            type="button"
+            className="chip sm"
+            aria-label={`${t("Ajouter", "Add", "أضف")} ${p.name}`}
+            onClick={() => addVariantToCart(p.id, null, 1, false)}
+          >
+            <Plus size={14} /> {t("Ajouter", "Add", "أضف")}
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function pickCrossSell(bagProducts: import("../../../lib/types").Product[], products: import("../../../lib/types").Product[]) {
+  const ids = new Set(bagProducts.map((p) => p.id));
+  const catIds = new Set(bagProducts.map((p) => p.categoryId));
+  return products
+    .filter((p) => !ids.has(p.id) && p.stock > 0 && !p.isBundle && p.variants.length === 0 && p.status === "active")
+    .map((p) => ({
+      p,
+      score: (catIds.has(p.categoryId) ? 4 : 0) + (p.isFeatured ? 2 : 0) + Math.max(0, 6 - p.price / 20000),
+    }))
+    .sort((a, b) => b.score - a.score || a.p.price - b.p.price)
+    .slice(0, 3)
+    .map((x) => x.p);
 }

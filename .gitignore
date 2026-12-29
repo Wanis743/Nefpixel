@@ -2,10 +2,12 @@
 node_modules/
 dist/
 dist-*/
+dist-e2e/
 dist-ssr/
 
 # Local runtime data, logs & OS files
 .local-data/
+backups/
 *.log
 .DS_Store
 

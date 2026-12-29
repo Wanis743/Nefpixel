@@ -6,7 +6,7 @@ import { errorMessage } from "../../lib/supabase";
 import { useStorefront } from "./StorefrontContext";
 
 export default function SaveCartBox() {
-  const { bag, t } = useStorefront();
+  const { bag, t, langKey } = useStorefront();
   const [open, setOpen] = useState(false);
   const [phone, setPhone] = useState("");
   const [name, setName] = useState("");
@@ -26,9 +26,10 @@ export default function SaveCartBox() {
       const res = await saveCartSnapshot({
         phone: clean,
         customerName: stripControl(name, 120),
-        items: bag.map((b) => ({ product_id: b.product.id, quantity: b.quantity })),
+        items: bag.map((b) => ({ product_id: b.product.id, quantity: b.quantity, ...(b.variant ? { variant_id: b.variant.id } : {}) })),
       });
-      const url = `${window.location.origin}${res.cartPath}`;
+      const { localizePath } = await import("../../lib/localeUrl");
+      const url = `${window.location.origin}${localizePath(res.cartPath, langKey)}`;
       setSavedUrl(url);
     } catch (err) {
       setError(errorMessage(err));

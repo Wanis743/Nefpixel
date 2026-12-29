@@ -4,33 +4,29 @@ import { ArrowLeft, ArrowRight, BookOpen } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
 import { ProductCard } from "./parts";
 import { localized } from "../../lib/format";
+import { applySeoHead } from "../../lib/seoHead";
+import { localizePath } from "../../lib/localeUrl";
 
 const SITE_ORIGIN = "https://nefpixel.vercel.app";
 
-function setMeta(name: string, content: string, attr: "name" | "property" = "name") {
-  let el = document.querySelector<HTMLMetaElement>(`meta[${attr}="${name}"]`);
-  if (!el) {
-    el = document.createElement("meta");
-    el.setAttribute(attr, name);
-    document.head.appendChild(el);
-  }
-  el.setAttribute("content", content);
-}
-
 export function GuidesPage() {
-  const { guides, categories, t, langKey, settings } = useStorefront();
+  const { guides, categories, t, langKey, settings, to } = useStorefront();
   const activeGuides = useMemo(() => guides.filter((g) => g.isActive !== false), [guides]);
 
   useEffect(() => {
     const title = `${t("Guides d’achat PC", "PC Buying Guides", "أدلة شراء الحاسوب")} — ${settings.storeName}`;
-    document.title = title;
-    setMeta("description", t("Conseils d’achat matériel PC en Algérie : processeurs, cartes graphiques, RAM, alimentations et budget.", "PC hardware buying guides in Algeria: CPUs, GPUs, RAM, power supplies and budgets.", "نصائح شراء قطع الحاسوب في الجزائر."));
-  }, [settings.storeName, t]);
+    applySeoHead({
+      title,
+      description: t("Conseils d’achat matériel PC en Algérie : processeurs, cartes graphiques, RAM, alimentations et budget.", "PC hardware buying guides in Algeria: CPUs, GPUs, RAM, power supplies and budgets.", "نصائح شراء قطع الحاسوب في الجزائر."),
+      canonicalPath: "/guides",
+      lang: langKey,
+    });
+  }, [settings.storeName, t, langKey]);
 
   return (
     <main className="shell product-page">
       <div className="product-page-sheet" style={{ maxWidth: 960 }}>
-        <Link to="/" className="row back-link" style={{ textDecoration: "none" }}>
+        <Link to={to("/")} className="row back-link" style={{ textDecoration: "none" }}>
           <ArrowLeft className="dir" /> {t("Retour à la boutique", "Back to shop", "العودة إلى المتجر")}
         </Link>
         <div className="row" style={{ gap: 10, alignItems: "center", marginTop: 18 }}>
@@ -44,7 +40,7 @@ export function GuidesPage() {
             const cat = g.categoryId ? categories.find((c) => c.id === g.categoryId) : undefined;
             const bodyText = localized(g.body, langKey);
             return (
-              <Link key={g.id} to={`/guides/${encodeURIComponent(g.slug)}`} className="soft" style={{ display: "block", padding: 20, borderRadius: 14, textDecoration: "none", color: "inherit" }}>
+              <Link key={g.id} to={to(`/guides/${encodeURIComponent(g.slug)}`)} className="soft" style={{ display: "block", padding: 20, borderRadius: 14, textDecoration: "none", color: "inherit" }}>
                 {cat && <span className="chip" style={{ marginBottom: 10 }}>{localized(cat.name, langKey)}</span>}
                 <h2 style={{ fontSize: 18, margin: "6px 0 10px", lineHeight: 1.35 }}>{localized(g.title, langKey)}</h2>
                 <p className="soft-text" style={{ fontSize: 14, margin: 0 }}>{bodyText.slice(0, 160)}{bodyText.length > 160 ? "…" : ""}</p>
@@ -57,7 +53,7 @@ export function GuidesPage() {
         </div>
 
         <div style={{ marginTop: 32 }} className="row wrap">
-          <Link to="/" className="cta">
+          <Link to={to("/")} className="cta">
             {t("Voir tout le catalogue", "Browse full catalog", "تصفح الكتالوج الكامل")}
           </Link>
         </div>
@@ -68,7 +64,7 @@ export function GuidesPage() {
 
 export function GuidePage() {
   const { slug } = useParams<{ slug: string }>();
-  const { guides, categories, products, t, langKey, settings } = useStorefront();
+  const { guides, categories, products, t, langKey, settings, to } = useStorefront();
 
   const guide = useMemo(() => guides.find((g) => g.slug === slug && g.isActive !== false), [guides, slug]);
   const category = guide?.categoryId ? categories.find((c) => c.id === guide.categoryId) : undefined;
@@ -82,20 +78,14 @@ export function GuidePage() {
     const titleText = localized(guide.title, langKey);
     const bodyText = localized(guide.body, langKey);
     const desc = bodyText.replace(/\s+/g, " ").trim().slice(0, 160);
-    document.title = `${titleText} — ${settings.storeName}`;
-    setMeta("description", desc);
-    setMeta("og:title", titleText, "property");
-    setMeta("og:type", "article", "property");
-    setMeta("og:description", desc, "property");
-    setMeta("og:url", `${SITE_ORIGIN}/guides/${encodeURIComponent(guide.slug)}`, "property");
-
-    let link = document.querySelector<HTMLLinkElement>("link[rel='canonical']");
-    if (!link) {
-      link = document.createElement("link");
-      link.rel = "canonical";
-      document.head.appendChild(link);
-    }
-    link.href = `${SITE_ORIGIN}/guides/${encodeURIComponent(guide.slug)}`;
+    applySeoHead({
+      title: `${titleText} — ${settings.storeName}`,
+      description: desc,
+      canonicalPath: `/guides/${encodeURIComponent(guide.slug)}`,
+      lang: langKey,
+      type: "article",
+    });
+    const canonicalUrl = `${SITE_ORIGIN}${localizePath(`/guides/${encodeURIComponent(guide.slug)}`, langKey)}`;
 
     const schema = {
       "@context": "https://schema.org",
@@ -104,7 +94,7 @@ export function GuidePage() {
       description: desc,
       inLanguage: langKey === "ar" ? "ar" : langKey,
       dateModified: guide.updatedAt,
-      mainEntityOfPage: `${SITE_ORIGIN}/guides/${encodeURIComponent(guide.slug)}`,
+      mainEntityOfPage: canonicalUrl,
       author: { "@type": "Organization", name: settings.storeName },
       publisher: { "@type": "Organization", name: settings.storeName },
     };
@@ -124,7 +114,7 @@ export function GuidePage() {
         <div className="product-page-sheet legal-missing soft" style={{ textAlign: "center", padding: "48px 24px", marginTop: 24 }}>
           <h1>{t("Guide introuvable", "Guide not found", "الدليل غير موجود")}</h1>
           <p>{t("Ce guide n’existe plus ou a été déplacé.", "This guide no longer exists or was moved.", "هذا الدليل لم يعد موجوداً.")}</p>
-          <Link to="/guides" className="cta">{t("Voir tous les guides", "Browse all guides", "تصفح كل الأدلة")}</Link>
+          <Link to={to("/guides")} className="cta">{t("Voir tous les guides", "Browse all guides", "تصفح كل الأدلة")}</Link>
         </div>
       </main>
     );
@@ -136,7 +126,7 @@ export function GuidePage() {
     <main className="shell product-page">
       <article className="product-page-sheet" style={{ maxWidth: 820 }}>
         <div className="spread wrap">
-          <Link to="/guides" className="row back-link" style={{ textDecoration: "none" }}>
+          <Link to={to("/guides")} className="row back-link" style={{ textDecoration: "none" }}>
             <ArrowLeft className="dir" /> {t("Tous les guides", "All guides", "كل الأدلة")}
           </Link>
           {category && <Link to={`/?cat=${encodeURIComponent(category.id)}`} className="chip">{localized(category.name, langKey)}</Link>}

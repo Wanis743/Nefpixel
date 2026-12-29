@@ -17,6 +17,7 @@ import { formatMoney, formatDateTime } from "../../../lib/format";
 import { Badge, ErrorBlock, KpiCard, LoadingBlock, PageHeader } from "../ui";
 import { adminLang, t } from "../i18n";
 import { useToast } from "../../../components/Toast";
+import FinanceExportCard from "../components/FinanceExportCard";
 
 const EXP_CATS = [
   ["rent", "Rent"],
@@ -360,6 +361,7 @@ export default function Finance() {
           </table>
         </div>
       </section>
+          <FinanceExportCard />
     </>
   );
 }

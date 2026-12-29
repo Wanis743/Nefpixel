@@ -1,4 +1,5 @@
 import { useState } from "react";
+import DashboardExtraPanels from "../components/DashboardExtraPanels";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -496,6 +497,7 @@ export default function Dashboard() {
           </article>
         </div>
       </section>
+      <DashboardExtraPanels />
     </>
   );
 }

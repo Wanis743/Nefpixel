@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { reportClientError } from "../lib/errorReporter";
 
 interface State {
   hasError: boolean;
@@ -14,6 +15,7 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, St
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("NEFPIXEL UI error", error, info);
+    reportClientError(error, "react_boundary");
   }
 
   render() {

@@ -16,6 +16,7 @@ import {
   Settings,
   ShieldCheck,
   ShoppingCart,
+  Store,
   Star,
   Tag,
   Truck,
@@ -37,7 +38,6 @@ import { ROLE_LABEL } from "./status";
 import { Badge, Drawer } from "./ui";
 import { adminLocale, t } from "./i18n";
 
-import OwnerMfaSkipBanner from "./components/OwnerMfaSkipBanner";
 interface NavItem {
   to: string;
   label: string;
@@ -57,6 +57,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     title: "Commerce",
     items: [
       { to: "/admin/orders", label: "Orders", icon: ShoppingCart, min: "staff" },
+      { to: "/admin/pos", label: "Point of sale (POS)", icon: Store, min: "staff" },
       { to: "/admin/catalog", label: "Catalog", icon: Package, min: "manager" },
       { to: "/admin/inventory", label: "Inventory", icon: Boxes, min: "manager" },
       { to: "/admin/suppliers", label: "Suppliers", icon: Factory, min: "manager" },
@@ -208,7 +209,6 @@ export default function AdminLayout() {
         </header>
         <main className="adm-content">
           <NewOrderAlerts />
-          <OwnerMfaSkipBanner />
           <Outlet />
         </main>
       </div>

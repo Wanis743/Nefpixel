@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Heart, ImageOff, Scale, ShoppingCart, Star } from "lucide-react";
 import { useStorefront } from "./StorefrontContext";
-import type { Category, Product } from "../../lib/types";
+import { unitPriceFor } from "../../lib/pricing";
+import type { Category, Product, ProductVariant } from "../../lib/types";
 import { safeImageUrl } from "../../lib/security";
 import CategoryIcon from "../../components/CategoryIcon";
 
@@ -70,13 +71,17 @@ export function discountPercent(product: Product): number | null {
   return null;
 }
 
-export function Price({ product }: { product: Product }) {
-  const { money } = useStorefront();
-  const off = discountPercent(product);
+export function Price({ product, variant, quantity = 1 }: { product: Product; variant?: ProductVariant | null; quantity?: number }) {
+  const { money, t } = useStorefront();
+  const minVariantPrice = !variant && product.variants.length > 1 ? Math.min(...product.variants.map((v) => v.price)) : null;
+  const unit = variant ? unitPriceFor(product, variant, quantity) : (minVariantPrice ?? product.price);
+  const cmp = variant ? (variant.compareAtPrice ?? null) : minVariantPrice !== null ? null : product.compareAtPrice;
+  const off = cmp && cmp > unit ? Math.round(100 - (100 * unit) / cmp) : null;
   return (
     <div className="price">
-      <b>{money(product.price)}</b>
-      {product.compareAtPrice && product.compareAtPrice > product.price && <s>{money(product.compareAtPrice)}</s>}
+      {minVariantPrice !== null && <small className="soft-text" style={{ fontSize: 11 }}>{t("Dès", "From", "ابتداءً من")}</small>}
+      <b>{money(unit)}</b>
+      {cmp && cmp > unit && <s>{money(cmp)}</s>}
       {off !== null && (
         <span className="discount" dir="ltr">
           −{off}%
@@ -88,6 +93,7 @@ export function Price({ product }: { product: Product }) {
 
 export function StockLabel({ product }: { product: Product }) {
   const { t } = useStorefront();
+  if (product.stock <= 0 && product.preorderEnabled) return <span className="stock low">{t("Sur commande", "Pre-order", "حسب الطلب")}</span>;
   if (product.stock <= 0) return <span className="out">{t("Indisponible", "Unavailable", "غير متوفر")}</span>;
   if (product.stock <= 5) {
     return (
@@ -198,9 +204,9 @@ export function ProductCard({ product }: { product: Product }) {
         <button
           type="button"
           className="round dark"
-          disabled={product.stock <= 0}
-          aria-label={t("Ajouter au panier", "Add to bag", "أضف إلى السلة")}
-          onClick={() => addToCart([product.id])}
+          disabled={product.stock <= 0 && !product.preorderEnabled}
+          aria-label={product.variants.length ? t("Choisir une option", "Choose options", "اختر الخيار") : t("Ajouter au panier", "Add to bag", "أضف إلى السلة")}
+          onClick={() => (product.variants.length ? viewProduct(product.id) : addToCart([product.id]))}
         >
           <ShoppingCart />
         </button>

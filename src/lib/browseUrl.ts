@@ -1,5 +1,7 @@
 import type { BrowseState } from "../features/storefront/StorefrontContext";
 import type { Brand, Category } from "./types";
+import type { SpecFilters, SpecFacetKey } from "./specFacets";
+import { SPEC_FACET_KEYS } from "./specFacets";
 
 const SORT_MAX = 6;
 const GROUP_MAX = 4;
@@ -39,6 +41,14 @@ export function browseToSearchParams(browse: BrowseState, categories: Category[]
   if (browse.useCase >= 0 && browse.useCase <= 2) params.set("use", String(browse.useCase));
   if (browse.available) params.set("stock", "1");
   if (browse.rating > 0 && browse.rating <= 5) params.set("rating", String(browse.rating));
+
+  const sf = browse.specFilters;
+  if (sf) {
+    for (const key of SPEC_FACET_KEYS) {
+      const vals = (sf[key] || []).filter((v) => /^[A-Za-z0-9.]{1,20}$/.test(v)).slice(0, 6);
+      if (vals.length) params.set(key, Array.from(new Set(vals)).sort().join(","));
+    }
+  }
   return params;
 }
 
@@ -85,7 +95,30 @@ export function searchParamsToBrowse(
     useCase: useCase !== null ? useCase : -1,
     available: params.get("stock") === "1",
     rating,
+    specFilters: specFiltersFromParams(params),
   };
+}
+
+function specFiltersFromParams(params: URLSearchParams): SpecFilters {
+  const out: SpecFilters = {};
+  for (const key of SPEC_FACET_KEYS) {
+    const raw = params.get(key);
+    if (!raw) continue;
+    const vals = Array.from(new Set(raw.split(",").map((s) => s.trim()).filter((s) => /^[A-Za-z0-9.]{1,20}$/.test(s)))).slice(0, 6);
+    if (vals.length) out[key as SpecFacetKey] = vals;
+  }
+  return out;
+}
+
+function sameSpecFilters(a?: SpecFilters, b?: SpecFilters): boolean {
+  const aa = a || {};
+  const bb = b || {};
+  for (const key of SPEC_FACET_KEYS) {
+    const av = [...(aa[key] || [])].sort();
+    const bv = [...(bb[key] || [])].sort();
+    if (av.length !== bv.length || av.some((v, i) => v !== bv[i])) return false;
+  }
+  return true;
 }
 
 /** True when every filter field (excluding drawer-open UI state) is identical. */
@@ -100,6 +133,7 @@ export function sameFilters(a: BrowseState, b: BrowseState): boolean {
     a.priceMin === b.priceMin &&
     a.priceMax === b.priceMax &&
     a.rating === b.rating &&
+    sameSpecFilters(a.specFilters, b.specFilters) &&
     a.cats.length === b.cats.length &&
     a.cats.every((c, i) => c === b.cats[i])
   );

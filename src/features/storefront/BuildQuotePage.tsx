@@ -7,6 +7,7 @@ import { useStorefront } from "./StorefrontContext";
 import { ProductImage } from "./parts";
 import { buildCompatibility } from "../../lib/productSpecs";
 import { parseSharedBuild } from "../../lib/buildShare";
+import { unitPriceFor } from "../../lib/pricing";
 
 const SLOT_SLUGS = new Set([
   "processeurs",
@@ -42,13 +43,14 @@ export default function BuildQuotePage() {
       effectiveItems
         .map((entry) => {
           const product = products.find((p) => p.id === entry.id);
-          return product ? { product, quantity: entry.quantity } : null;
+          const variant = entry.variantId ? product?.variants.find((v) => v.id === entry.variantId) || null : null;
+          return product ? { product, variant, variantId: variant?.id || null, quantity: entry.quantity, unitPrice: unitPriceFor(product, variant, entry.quantity) } : null;
         })
-        .filter((x): x is { product: NonNullable<ReturnType<typeof products.find>>; quantity: number } => Boolean(x)),
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
     [effectiveItems, products],
   );
 
-  const total = lines.reduce((sum, l) => sum + l.product.price * l.quantity, 0);
+  const total = lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
   const unavailableCount = lines.filter((l) => l.product.stock <= 0).length;
   const missingCount = Math.max(0, effectiveItems.length - lines.length);
 
@@ -92,7 +94,7 @@ export default function BuildQuotePage() {
   }
 
   function loadBag() {
-    loadCartItems(lines.map((l) => ({ id: l.product.id, quantity: l.quantity })), true);
+    loadCartItems(lines.map((l) => ({ id: l.product.id, quantity: l.quantity, ...(l.variantId ? { variantId: l.variantId } : {}) })), true);
   }
 
   const waText = `${settings.storeName} — ${t("Configuration PC", "PC Build", "تجميعة PC")} (${money(total)})\n${url}`;

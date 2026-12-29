@@ -16,6 +16,7 @@ import type { Product } from "../../../lib/types";
 import { useToast } from "../../../components/Toast";
 import { Badge, PageHeader } from "../ui";
 import { adminLang, t } from "../i18n";
+import PurchaseOrdersPanel from "../components/PurchaseOrdersPanel";
 
 function downloadCsv(filename: string, rows: string[][]): void {
   const esc = (v: string) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -44,6 +45,7 @@ export default function Suppliers() {
   const [phone, setPhone] = useState("");
   const [leadDays, setLeadDays] = useState("7");
   const [qtyOverrides, setQtyOverrides] = useState<Record<string, number>>({});
+  const [view, setView] = useState<"overview" | "po">("overview");
 
   const suppliers = useMemo(() => (suppliersQuery.data ?? []).filter((s) => s.isActive), [suppliersQuery.data]);
 
@@ -130,6 +132,14 @@ export default function Suppliers() {
         title={t("Suppliers & reorder")}
         subtitle={t("Manage suppliers and build purchase orders from products at or below their low-stock threshold.")}
       />
+
+      <div className="adm-tabs" style={{ marginBottom: 14, display: "inline-flex", gap: 4 }}>
+        <button type="button" className={view === "overview" ? "active" : ""} onClick={() => setView("overview")}>{t("Directory & reorder planner")}</button>
+        <button type="button" className={view === "po" ? "active" : ""} onClick={() => setView("po")}>{t("Purchase orders (PO)")}</button>
+      </div>
+
+      {view === "overview" ? (
+      <>
 
       <section className="adm-card adm-form-card">
         <div className="adm-card-head">
@@ -276,6 +286,10 @@ export default function Suppliers() {
           })
         )}
       </section>
+      </>
+      ) : (
+        <PurchaseOrdersPanel suppliers={suppliersQuery.data ?? []} products={productsQuery.data ?? []} />
+      )}
     </>
   );
 }

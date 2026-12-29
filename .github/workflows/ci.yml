@@ -15,16 +15,33 @@ concurrency:
 jobs:
   quality:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
+    env:
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
       - name: Install locked dependencies
         run: npm ci
-      - name: Typecheck, database tests and production build
-        run: npm run check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests (Vitest)
+        run: npm run test:unit
+
+      - name: Database migrations, RLS and RPC tests (PGlite)
+        run: npm run test:db
+
+      - name: Production build
+        run: npm run build
+
+      - name: Browser E2E tests (local Supabase runtime + headless Chrome)
+        run: npm run test:e2e
