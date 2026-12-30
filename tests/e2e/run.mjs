@@ -546,7 +546,8 @@ async function run() {
         posProd.name.slice(0, 14),
       );
 
-      // Ensure cash tendered is high enough, then complete sale.
+      // Wait for async scan RPC to add the line (enables Complete sale) before clicking.
+      await waitForButtonText(page, /Complete sale \(F9\)|Valider la vente \(F9\)/, 20000);
       await clickButtonByText(page, /Complete sale \(F9\)|Valider la vente \(F9\)/);
       await waitForButtonText(page, /Print 80mm receipt|Imprimer le ticket 80mm/, 45000);
       await clickButtonByText(page, /Print 80mm receipt|Imprimer le ticket 80mm/);

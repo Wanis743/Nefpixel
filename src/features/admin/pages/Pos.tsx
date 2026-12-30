@@ -3,13 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Banknote, Barcode, CheckCircle2, CreditCard, Minus, Plus, Printer, Trash2, X } from "lucide-react";
 import {
   fetchAllProducts,
+  fetchAllActiveVariants,
   posCloseShift,
   posCreateOrder,
   posGetCurrentShift,
   posOpenShift,
   posScan,
 } from "../../../lib/adminApi";
-import type { PaymentMethod, Product, ProductVariant } from "../../../lib/types";
+import type { PaymentMethod, PosScanResult, Product, ProductVariant } from "../../../lib/types";
 import { formatMoney, formatNumber } from "../../../lib/format";
 import { errorMessage } from "../../../lib/supabase";
 import { normalizeAlgerianPhone, stripControl } from "../../../lib/security";
@@ -39,7 +40,7 @@ export default function Pos() {
 
   const [scanText, setScanText] = useState("");
   const [lines, setLines] = useState<PosCartLine[]>([]);
-  const [variantProduct, setVariantProduct] = useState<Product | null>(null);
+  const [variantChoices, setVariantChoices] = useState<{ name: string; rows: PosScanResult[] } | null>(null);
 
   // Checkout controls
   const [payMethod, setPayMethod] = useState<PaymentMethod>("cod");
@@ -65,7 +66,15 @@ export default function Pos() {
   const productsQuery = useQuery({ queryKey: ["admin", "products"], queryFn: fetchAllProducts });
   const shiftQuery = useQuery({ queryKey: ["admin", "pos-shift"], queryFn: posGetCurrentShift, refetchInterval: 30_000 });
 
-  const products = useMemo(() => productsQuery.data ?? [], [productsQuery.data]);
+  const variantsQuery = useQuery({ queryKey: ["admin", "active-variants-pos"], queryFn: fetchAllActiveVariants, retry: false });
+  const products = useMemo(
+    () =>
+      (productsQuery.data ?? []).map((p) => ({
+        ...p,
+        variants: (variantsQuery.data ?? []).filter((v) => v.productId === p.id && v.isActive),
+      })),
+    [productsQuery.data, variantsQuery.data],
+  );
 
   useEffect(() => {
     scanRef.current?.focus();
@@ -136,56 +145,80 @@ export default function Pos() {
     scanRef.current?.focus();
   }
 
+  function productToVariantRows(product: Product): PosScanResult[] {
+    return product.variants.map((v) => ({
+      product_id: product.id,
+      variant_id: v.id,
+      variant_label: v.label,
+      product_name: product.name,
+      brand_name: "",
+      image_url: v.imageUrl || product.imageUrl,
+      sku: v.sku,
+      price: v.price,
+      stock: v.stock,
+      preorder_enabled: product.preorderEnabled,
+      exact_code_match: true,
+    }));
+  }
+
   function clickProduct(product: Product) {
     if (product.variants.length > 0) {
-      setVariantProduct(product);
+      setVariantChoices({ name: product.name, rows: productToVariantRows(product) });
       return;
     }
     addLine(product, null);
   }
 
+  function addScannedLine(s: PosScanResult) {
+    const key = s.variant_id ? `${s.product_id}__${s.variant_id}` : s.product_id;
+    setLines((prev) => {
+      const ex = prev.find((l) => l.key === key);
+      if (ex) {
+        if (ex.quantity >= ex.maxStock && !ex.preorder) {
+          toast.push(t("Stock limit reached for {name}.", { name: s.product_name }), "error");
+          return prev;
+        }
+        return prev.map((l) => (l.key === key ? { ...l, quantity: l.quantity + 1 } : l));
+      }
+      if (s.stock <= 0 && !s.preorder_enabled) {
+        toast.push(t("{name} is out of stock.", { name: s.product_name }), "error");
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          key, productId: s.product_id, variantId: s.variant_id, label: s.product_name,
+          variantLabel: s.variant_label, sku: s.sku, unitPrice: s.price, quantity: 1,
+          maxStock: s.stock, preorder: s.preorder_enabled,
+        },
+      ];
+    });
+    setScanText("");
+    scanRef.current?.focus();
+  }
+
   async function handleScanEnter() {
     const term = scanText.trim();
     if (!term) return;
-    // Try exact barcode / SKU scan first (server lookup includes barcode/GTIN/SKU).
     try {
       const scanned = await posScan(term);
       if (scanned.length === 1) {
-        const s = scanned[0];
-        const prod = products.find((p) => p.id === s.product_id);
-        if (prod) {
-          const variant = s.variant_id ? prod.variants.find((v) => v.id === s.variant_id) || null : null;
-          addLine(prod, variant);
-          return;
-        }
-        // Variant list might not be preloaded on the product object in admin -> add line directly from scan row.
-        setLines((prev) => {
-          const key = s.variant_id ? `${s.product_id}__${s.variant_id}` : s.product_id;
-          const ex = prev.find((l) => l.key === key);
-          if (ex) return prev.map((l) => (l.key === key ? { ...l, quantity: l.quantity + 1 } : l));
-          return [
-            ...prev,
-            {
-              key, productId: s.product_id, variantId: s.variant_id, label: s.product_name,
-              variantLabel: s.variant_label, sku: s.sku, unitPrice: s.price, quantity: 1,
-              maxStock: s.stock, preorder: s.preorder_enabled,
-            },
-          ];
-        });
-        setScanText("");
-        scanRef.current?.focus();
+        addScannedLine(scanned[0]);
+        return;
+      }
+      const exact = scanned.filter((s) => s.exact_code_match);
+      if (exact.length === 1) {
+        addScannedLine(exact[0]);
         return;
       }
       if (scanned.length > 1) {
-        const firstProd = products.find((p) => p.id === scanned[0].product_id);
-        if (firstProd) {
-          setVariantProduct(firstProd);
-          setScanText("");
-          return;
-        }
+        // Base SKU/barcode shared by multiple active variants -> let cashier pick the exact variant.
+        setVariantChoices({ name: scanned[0].product_name, rows: scanned });
+        setScanText("");
+        return;
       }
     } catch {
-      /* fall back to local match */
+      /* fall back to local match below */
     }
     if (matches.length >= 1) clickProduct(matches[0]);
     else toast.push(t("No product found for barcode / query."), "error");
@@ -511,28 +544,28 @@ export default function Pos() {
         </div>
       </div>
 
-      {/* Variant picker modal */}
-      {variantProduct && (
-        <div className="adm-confirm-backdrop" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.25)", zIndex: 60, display: "grid", placeItems: "center" }} onClick={(e) => { if (e.target === e.currentTarget) setVariantProduct(null); }}>
+      {/* Variant picker modal (driven by concrete server/variant rows, never empty for scanned SKUs) */}
+      {variantChoices && (
+        <div className="adm-confirm-backdrop" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.25)", zIndex: 60, display: "grid", placeItems: "center" }} onClick={(e) => { if (e.target === e.currentTarget) setVariantChoices(null); }}>
           <div className="adm-card" style={{ maxWidth: 520, width: "92vw", padding: 18, background: "#fff", display: "grid", gap: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <b>{variantProduct.name} — {t("Choose option")}</b>
-              <button type="button" className="adm-icon-btn" aria-label={t("Close")} onClick={() => setVariantProduct(null)}><X size={16} /></button>
+              <b>{variantChoices.name} — {t("Choose option")}</b>
+              <button type="button" className="adm-icon-btn" aria-label={t("Close")} onClick={() => setVariantChoices(null)}><X size={16} /></button>
             </div>
             <div style={{ display: "grid", gap: 6 }}>
-              {variantProduct.variants.map((v) => (
+              {variantChoices.rows.map((s) => (
                 <button
-                  key={v.id}
+                  key={`${s.product_id}__${s.variant_id || "base"}`}
                   type="button"
                   className="adm-card"
-                  style={{ padding: 10, display: "flex", justifyContent: "space-between", cursor: "pointer" }}
+                  style={{ padding: 10, display: "flex", justifyContent: "space-between", cursor: "pointer", textAlign: "start" }}
                   onClick={() => {
-                    addLine(variantProduct, v);
-                    setVariantProduct(null);
+                    addScannedLine(s);
+                    setVariantChoices(null);
                   }}
                 >
-                  <b>{v.label}</b>
-                  <span>{formatMoney(v.price, adminLang())} · <small>{t("Stock")}: {v.stock}</small></span>
+                  <b>{s.variant_label || s.sku || s.product_name}</b>
+                  <span>{formatMoney(s.price, adminLang())} · <small>{t("Stock")}: {s.stock}</small></span>
                 </button>
               ))}
             </div>

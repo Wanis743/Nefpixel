@@ -1642,6 +1642,17 @@ const reimportRes = await asMgrRpc("admin_import_products", {
 });
 check("re-importing same SKU updates existing product instead of duplicating (case-insensitive)", reimportRes.updated === 1 && reimportRes.created === 0 && Number((await db.query("select count(*) from public.products where lower(sku)='csv-unit-001'")).rows[0].count) === 1);
 
+// POS scan: exact variant SKU returns that variant row; base SKU on variant product expands to active variants.
+const scanByVarSku = await asSupRpc("admin_pos_scan", { p_code: "KB-TEST-AZ-BK" });
+check("admin_pos_scan by exact variant SKU returns single variant row with variant_id and exact_code_match",
+  scanByVarSku.length === 1 && scanByVarSku[0].variant_id === VAR_AZ && scanByVarSku[0].exact_code_match === true,
+  JSON.stringify(scanByVarSku));
+const baseSkuForPos = (await db.query("select sku from public.products where id = $1", [TEST_PROD_VAR])).rows[0].sku;
+const scanByBaseSku = await asSupRpc("admin_pos_scan", { p_code: baseSkuForPos });
+check("admin_pos_scan by base SKU on variant product returns its active variants for picker",
+  scanByBaseSku.length === 2 && scanByBaseSku.every((r) => r.variant_id && !r.exact_code_match),
+  JSON.stringify(scanByBaseSku.map((r) => ({ v: r.variant_id, ex: r.exact_code_match }))));
+
 const health = await asMgrRpc("admin_get_system_health");
 check("system health reports schema features, email log mode and backup status slot", health.schema_features.product_variants === true && health.schema_features.purchase_orders === true && ["log", "live"].includes(health.email_mode));
 

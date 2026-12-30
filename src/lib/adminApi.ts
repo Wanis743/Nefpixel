@@ -1964,3 +1964,19 @@ export async function fetchReviewImagesMap(): Promise<Map<string, string[]>> {
   }
   return map;
 }
+
+export async function fetchAllActiveVariants(): Promise<import("./types").ProductVariant[]> {
+  const { data, error } = await requireSupabase()
+    .from("product_variants")
+    .select("id,product_id,label,options,sku,barcode,gtin,price,compare_at_price,stock,image_url,sort_order,is_active")
+    .eq("is_active", true)
+    .order("sort_order", { ascending: true });
+  if (error) {
+    // Pre-migration fallback: no variants yet.
+    return [];
+  }
+  return ((data || []) as Record<string, unknown>[]).map((r) => ({
+    ...mapVariantRow(r),
+    costPrice: undefined,
+  }));
+}
