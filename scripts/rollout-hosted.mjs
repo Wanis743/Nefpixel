@@ -25,9 +25,20 @@ function loadEnvFile(file) {
 loadEnvFile(path.join(root, ".env.local"));
 loadEnvFile(path.join(root, ".env"));
 
-const token = (process.env.SUPABASE_ACCESS_TOKEN || "").trim();
+// Prefer a fresh token placed in .env.local over a stale SUPABASE_ACCESS_TOKEN inherited from the shell environment.
+let token = (process.env.SUPABASE_ACCESS_TOKEN || "").trim();
+try {
+  const envFile = fs.readFileSync(path.join(root, ".env.local"), "utf8");
+  const line = envFile.split(/\r?\n/).find((l) => /^\s*SUPABASE_ACCESS_TOKEN\s*=/.test(l));
+  if (line) {
+    const fileVal = line.replace(/^\s*SUPABASE_ACCESS_TOKEN\s*=\s*/, "").replace(/^["']|["']$/g, "").trim();
+    if (fileVal) token = fileVal;
+  }
+} catch {
+  /* no .env.local file */
+}
 const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "").replace(/\/$/, "");
-const ref = supabaseUrl.match(/^https:////([a-z0-9-]+)/.supabase/.co/i)?.[1] || process.env.SUPABASE_PROJECT_REF || "";
+const ref = (supabaseUrl ? new URL(supabaseUrl).host.split(".")[0] : "") || process.env.SUPABASE_PROJECT_REF || "";
 
 if (!token || !ref) {
   console.error("Missing SUPABASE_ACCESS_TOKEN (sbp_...) or VITE_SUPABASE_URL/SUPABASE_PROJECT_REF.");

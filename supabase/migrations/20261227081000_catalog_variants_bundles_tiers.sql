@@ -128,7 +128,12 @@ create index if not exists product_price_tiers_product_idx on public.product_pri
 alter table public.product_price_tiers enable row level security;
 drop policy if exists product_price_tiers_public_read on public.product_price_tiers;
 create policy product_price_tiers_public_read on public.product_price_tiers
-  for select to anon, authenticated
+  for select to anon
+  using (exists (select 1 from public.products p where p.id = product_id and p.status = 'active'));
+
+drop policy if exists product_price_tiers_authenticated_read on public.product_price_tiers;
+create policy product_price_tiers_authenticated_read on public.product_price_tiers
+  for select to authenticated
   using (exists (select 1 from public.products p where p.id = product_id and p.status = 'active') or public.is_staff());
 
 drop policy if exists product_price_tiers_manager_write on public.product_price_tiers;

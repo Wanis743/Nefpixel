@@ -1221,6 +1221,9 @@ await expectFail("storefront rejects staff unit_price_override tampering", async
 
 // Price tiers: min 3 at 4500 DZD.
 await asMgrRpc("admin_save_price_tiers", { p_product_id: TEST_PROD_VAR, p_tiers: [{ min_qty: 3, unit_price: 4500 }] });
+const anonTierRows = await asRole("anon", null, (tx) => tx.query("select min_qty, unit_price from public.product_price_tiers where product_id = $1", [TEST_PROD_VAR]));
+check("anon can SELECT public product_price_tiers without hitting is_staff permission error", anonTierRows.rows.length === 1 && Number(anonTierRows.rows[0].unit_price) === 4500, JSON.stringify(anonTierRows.rows));
+
 const orderTier2 = await asAnonIp("203.0.113.34", (tx) => rpc(tx, "place_order", {
   p_payload: {
     customer: { full_name: "Tier Buyer", phone: "0555000114", wilaya_code: "16", city_id: CITY_16, address: "10 rue Didouche Mourad" },
