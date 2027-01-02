@@ -518,8 +518,8 @@ async function run() {
     await test("Admin login -> owner 2FA skip enable/banner/end -> POS shift -> sale -> receipt -> close", async (page, ctx) => {
       await page.goto(`${appUrl}/admin/login`, { waitUntil: "domcontentloaded" });
       await page.waitForSelector('form.adm-login-form input[autocomplete="username"]', { timeout: 30000 });
-      await page.type('form.adm-login-form input[autocomplete="username"]', "manager@nefpixel.dz");
-      await page.type('form.adm-login-form input[autocomplete="current-password"]', "NefpixelManager!2026");
+      await page.type('form.adm-login-form input[autocomplete="username"]', "admin@nefpixel.dz");
+      await page.type('form.adm-login-form input[autocomplete="current-password"]', "NefpixelAdmin!2026");
       await page.click('form.adm-login-form button[type="submit"].adm-login-submit');
       await page.waitForFunction(() => window.location.pathname.startsWith("/admin") && !window.location.pathname.includes("/login"), { timeout: 30000 });
       await page.waitForSelector(".adm-card, .adm-kpi-grid", { timeout: 30000 });
