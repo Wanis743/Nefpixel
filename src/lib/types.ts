@@ -12,7 +12,7 @@ export type OrderStatus =
   | "cancelled"
   | "returned";
 export type PaymentStatus = "unpaid" | "paid" | "refunded";
-export type PaymentMethod = "cod" | "cib" | "edahabia" | "bank_transfer";
+export type PaymentMethod = "cod" | "cib" | "edahabia" | "bank_transfer" | "credit_conso";
 export type CustomerStatus = "lead" | "active" | "vip" | "inactive";
 export type DiscountType = "percent" | "fixed";
 export type PromotionScope = "all" | "category" | "product";
@@ -116,6 +116,8 @@ export interface Product {
   mpn: string;
   barcode: string;
   isBundle: boolean;
+  conditionGrade: ProductConditionGrade;
+  prebuiltUpgrades: PrebuiltUpgradeOption[];
   variants: ProductVariant[];
   priceTiers: PriceTier[];
   bundleItems: BundleComponentInfo[];
@@ -145,6 +147,8 @@ export interface Review {
   title: string;
   body: string;
   images: string[];
+  helpfulCount: number;
+  featuredInGallery: boolean;
   status: ReviewStatus;
   isVerified: boolean;
   createdAt: string;
@@ -224,6 +228,8 @@ export interface StoreSettings {
   quoteValidityHours: number;
   nisNumber: string;
   landingConfig: LandingConfig;
+  financeMarginPercent: number;
+  financeInsurancePercent: number;
   timbreEnabled: boolean;
   timbreThreshold: number;
   timbreRatePercent: number;
@@ -338,6 +344,17 @@ export interface Order {
   refundedAmount: number;
   total: number;
   isPos: boolean;
+  servicesTotal: number;
+  deliveryLandmark: string;
+  deliveryTimeSlot: string;
+  cashTendered: number | null;
+  parcelCount: number;
+  isFragile: boolean;
+  isReservation: boolean;
+  reservationExpiresAt: string | null;
+  financeBank: string;
+  financeDossierRef: string;
+  assemblyPhotos: string[];
   promoCode: string | null;
   promotionId: string | null;
   invoiceNumber: string | null;
@@ -395,6 +412,7 @@ export interface OrderItem {
   orderId: string;
   variantId: string | null;
   variantLabel: string;
+  selectedUpgrades: { option_id?: string; slot?: string; label?: string; price_delta?: number; component_sku?: string }[];
   restockedQty: number;
   productId: string | null;
   productName: string;
@@ -564,6 +582,7 @@ export interface PlaceOrderResult {
   discountTotal: number;
   deliveryFee: number;
   timbreAmount?: number;
+  servicesTotal?: number;
   total: number;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
@@ -587,6 +606,8 @@ export interface StorefrontCapabilities {
   photoReviews: boolean;
   timbre: boolean;
   newsletterCampaigns: boolean;
+  services?: boolean;
+  prebuiltUpgrades?: boolean;
 }
 
 export interface SerialUnit {
@@ -861,4 +882,99 @@ export interface PublicQuestionItem {
   status: string;
   answered_at: string | null;
   created_at: string;
+}
+
+export type ProductConditionGrade = "new" | "open_box" | "refurbished" | "used";
+
+export interface PrebuiltUpgradeOption {
+  id: string;
+  productId: string;
+  slotLabel: string;
+  label: string;
+  componentProductId: string | null;
+  priceDelta: number;
+  isDefault: boolean;
+  sortOrder: number;
+  isActive: boolean;
+  componentSku?: string;
+}
+
+export interface ServiceItem {
+  code: string;
+  name: Localized;
+  price: number;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export type TradeInStatus = "submitted" | "reviewing" | "offered" | "accepted" | "completed" | "rejected";
+
+export interface TradeInRequest {
+  id: string;
+  reference: string;
+  full_name: string;
+  phone: string;
+  item_type: string;
+  brand_model: string;
+  condition_grade: "used_working" | "used_cosmetic" | "faulty";
+  age_text: string;
+  defects: string;
+  images: string[];
+  status: TradeInStatus;
+  offer_amount: number | null;
+  offer_promo_code: string | null;
+  customer_note: string;
+  internal_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TradeInLookupResult {
+  reference: string;
+  item_type: string;
+  brand_model: string;
+  status: TradeInStatus;
+  offer_amount: number | null;
+  offer_promo_code: string | null;
+  customer_note: string;
+  images: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MyAlertItem {
+  kind: "restock" | "price_drop";
+  status: string;
+  created_at: string;
+  product_id: string;
+  product_name: string;
+  slug: string;
+  brand_name: string;
+  image_url: string | null;
+  price: number;
+  compare_at_price: number | null;
+  stock: number;
+  preorder_enabled: boolean;
+  target_price: number | null;
+  reference_price: number | null;
+  is_ready: boolean;
+}
+
+export interface StockForecastItem {
+  product_id: string;
+  name: string;
+  sku: string;
+  stock: number;
+  low_stock_threshold: number;
+  units_sold: number;
+  avg_daily: number;
+  days_of_stock: number | null;
+  stockout_within_horizon: boolean;
+  suggested_order_qty: number;
+}
+
+export interface StockForecastResult {
+  days: number;
+  horizon_days: number;
+  items: StockForecastItem[];
 }

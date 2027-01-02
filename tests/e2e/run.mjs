@@ -617,6 +617,113 @@ async function run() {
       await page.waitForFunction(() => /New campaign|Nouvelle campagne/.test(document.body.innerText), { timeout: 20000 });
     });
 
+    let batch2TradeRef = "";
+    await test("Batch 2 public pages: /reprise submit, /alerts live lookup, /financement proforma, /compare, /gallery", async (page, ctx) => {
+      // 1. Trade-in submission creates a real TRD- reference in local DB
+      await page.goto(`${appUrl}/reprise`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector('form input[maxlength="80"]', { timeout: 30000 });
+      const fillIn = async (sel, val) => {
+        await page.evaluate((s, v) => {
+          const el = document.querySelector(s);
+          if (!el) throw new Error("Missing " + s);
+          const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }, sel, val);
+      };
+      await fillIn('form input[maxlength="80"]', "E2E Trade Seller");
+      await fillIn('form input[placeholder="0550 12 34 56"]', "0555667788");
+      await fillIn('form input[placeholder="ASUS RTX 3060 Ti 8GB"]', "E2E GPU RX 6600 Batch2");
+      await page.evaluate(() => {
+        const form = document.querySelector('form input[maxlength="80"]').closest("form");
+        form.requestSubmit();
+      });
+      await page.waitForFunction(() => /TRD-\d{6}-[A-F0-9]{6}/.test(document.body.innerText), { timeout: 30000 });
+      const refMatch = await page.evaluate(() => (document.body.innerText.match(/TRD-\d{6}-[A-F0-9]{6}/) || [""])[0]);
+      if (!refMatch) throw new Error("Trade-in reference missing after submit");
+      batch2TradeRef = refMatch;
+
+      // 2. Subscribe restock alert via RPC and find it immediately on /alerts as available
+      await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, null, "/rest/v1/rpc/request_price_alert", "POST", { p_product_id: posProd.id, p_phone: "0555888999", p_target_price: Math.max(100, Number(posProd.price) - 100) });
+      await page.goto(`${appUrl}/alerts`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector('form input[placeholder="0550 12 34 56"]');
+      await fillIn('form input[placeholder="0550 12 34 56"]', "0555888999");
+      await page.evaluate(() => document.querySelector('form input[placeholder="0550 12 34 56"]').closest("form").requestSubmit());
+      await page.waitForFunction((name) => document.body.innerText.includes(name) && /Price drop|Baisse de prix/i.test(document.body.innerText), { timeout: 20000 }, posProd.name.slice(0, 14));
+
+      // 3. Finance page proforma PDF print via ?product= prefill
+      await page.goto(`${appUrl}/financement?product=${encodeURIComponent(posProd.slug)}`, { waitUntil: "domcontentloaded" });
+      await waitForButtonText(page, /Print \/ PDF bank proforma|Imprimer \/ PDF le proforma/, 25000);
+      await clickButtonByText(page, /Print \/ PDF bank proforma|Imprimer \/ PDF le proforma/);
+      await page.waitForFunction(() => typeof window.__lastOpenedHtml === "string" && window.__lastOpenedHtml.includes("Indicative amortization schedule"), { timeout: 15000 });
+
+      // 4. Shareable compare page renders both product columns
+      const p2Slug = variantProd.slug;
+      await page.goto(`${appUrl}/compare?items=${encodeURIComponent(posProd.slug)},${encodeURIComponent(p2Slug)}`, { waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => document.querySelectorAll("table thead th").length >= 3, { timeout: 20000 });
+
+      // 5. Gallery page renders without crashing and has canonical
+      await page.goto(`${appUrl}/gallery`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector("main h1");
+      const gCanonical = await page.evaluate(() => document.querySelector('link[rel="canonical"]').getAttribute("href"));
+      if (!gCanonical.endsWith("/gallery")) throw new Error("Gallery canonical wrong: " + gCanonical);
+    });
+
+    await test("Admin batch 2: trade-in offer generates promo, barcode sticker & COD manifest print", async (page, ctx) => {
+      // Ensure at least one confirmed order exists for manifest printing.
+      await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, mgrToken, "/rest/v1/rpc/admin_create_order", "POST", {
+        p_order: {
+          customer: { full_name: "Manifest Buyer", phone: "0555998877", wilaya_code: "16", address: "9 rue Manifest Alger" },
+          delivery: { method: "home" }, items: [{ product_id: posProd.id, quantity: 1 }], payment_method: "cod", status: "confirmed", source: "phone",
+        },
+      });
+
+      await page.goto(`${appUrl}/admin/login`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector('form.adm-login-form input[autocomplete="username"]');
+      await page.type('form.adm-login-form input[autocomplete="username"]', "manager@nefpixel.dz");
+      await page.type('form.adm-login-form input[autocomplete="current-password"]', "NefpixelManager!2026");
+      await page.click('form.adm-login-form button[type="submit"].adm-login-submit');
+      await page.waitForFunction(() => window.location.pathname.startsWith("/admin") && !window.location.pathname.includes("/login"), { timeout: 30000 });
+
+      // Trade-ins admin: open row and generate promo offer
+      await page.goto(`${appUrl}/admin/trade-ins`, { waitUntil: "domcontentloaded" });
+      if (!batch2TradeRef) throw new Error("Expected batch2TradeRef from earlier test");
+      await page.waitForFunction((ref) => document.body.innerText.includes(ref), { timeout: 20000 }, batch2TradeRef);
+      await clickButtonByText(page, /^Open$/, "table tbody tr:last-child button");
+      await page.waitForSelector('input[type="number"]');
+      await page.evaluate(() => {
+        const inputs = Array.from(document.querySelectorAll('input[type="number"]'));
+        const offerInput = inputs[0];
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+        setter.call(offerInput, "25000");
+        offerInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await clickButtonByText(page, /Save & generate promo code/);
+      await page.waitForFunction(() => !document.querySelector('input[type="number"]'), { timeout: 20000 }).catch(() => undefined);
+
+      const tiRows = await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, mgrToken, `/rest/v1/trade_in_requests?reference=eq.${encodeURIComponent(batch2TradeRef)}&select=offer_amount,offer_promo_code,status`);
+      if (!tiRows.length || !tiRows[0].offer_promo_code) throw new Error("Trade-in promo code not persisted: " + JSON.stringify(tiRows));
+      if (Number(tiRows[0].offer_amount) !== 25000) throw new Error("Unexpected offer_amount: " + tiRows[0].offer_amount);
+      const promos = await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, mgrToken, `/rest/v1/promotions?code=eq.${encodeURIComponent(tiRows[0].offer_promo_code)}&select=discount_type,discount_value,max_uses`);
+      if (!promos.length || promos[0].discount_type !== "fixed" || Number(promos[0].max_uses) !== 1) {
+        throw new Error("Promo row invalid for trade-in offer: " + JSON.stringify(promos));
+      }
+
+      // Barcode labels print from Catalog bulk bar
+      await page.goto(`${appUrl}/admin/catalog`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector("table tbody tr input[type='checkbox']", { timeout: 30000 });
+      await page.click("table tbody tr input[type='checkbox']");
+      await waitForButtonText(page, /Print barcode labels/);
+      await clickButtonByText(page, /Print barcode labels/);
+      await page.waitForFunction(() => typeof window.__lastOpenedHtml === "string" && window.__lastOpenedHtml.includes("<svg") && window.__lastOpenedHtml.includes("<rect"), { timeout: 15000 });
+
+      // COD manifest print from Delivery page
+      await page.goto(`${appUrl}/admin/delivery`, { waitUntil: "domcontentloaded" });
+      await waitForButtonText(page, /Print COD manifest/, 30000);
+      await clickButtonByText(page, /Print COD manifest/);
+      await page.waitForFunction(() => typeof window.__lastOpenedHtml === "string" && window.__lastOpenedHtml.includes("Courier drop-off"), { timeout: 15000 });
+    });
+
     console.log(`\n4/4 E2E summary: ${passed} passed, ${failed} failed (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
     await cleanup();
     process.exit(failed > 0 ? 1 : 0);

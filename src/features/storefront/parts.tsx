@@ -71,10 +71,10 @@ export function discountPercent(product: Product): number | null {
   return null;
 }
 
-export function Price({ product, variant, quantity = 1 }: { product: Product; variant?: ProductVariant | null; quantity?: number }) {
+export function Price({ product, variant, quantity = 1, extraDelta = 0 }: { product: Product; variant?: ProductVariant | null; quantity?: number; extraDelta?: number }) {
   const { money, t } = useStorefront();
   const minVariantPrice = !variant && product.variants.length > 1 ? Math.min(...product.variants.map((v) => v.price)) : null;
-  const unit = variant ? unitPriceFor(product, variant, quantity) : (minVariantPrice ?? product.price);
+  const unit = (variant ? unitPriceFor(product, variant, quantity) : (minVariantPrice ?? product.price)) + (extraDelta || 0);
   const cmp = variant ? (variant.compareAtPrice ?? null) : minVariantPrice !== null ? null : product.compareAtPrice;
   const off = cmp && cmp > unit ? Math.round(100 - (100 * unit) / cmp) : null;
   return (

@@ -1683,6 +1683,277 @@ check("admin_pos_scan by base SKU on variant product returns its active variants
 const health = await asMgrRpc("admin_get_system_health");
 check("system health reports schema features, email log mode and backup status slot", health.schema_features.product_variants === true && health.schema_features.purchase_orders === true && ["log", "live"].includes(health.email_mode));
 
+
+console.log("Batch 2: condition grade & products UPDATE grants, prebuilt upgrades, paid services, delivery extras, credit conso, reservations");
+const B2_PROD = (await db.query("select p.id, p.price, p.sku from public.products p where p.status='active' and p.price > 5000 and not exists (select 1 from public.product_variants v where v.product_id = p.id) and not exists (select 1 from public.product_bundle_items b where b.bundle_product_id = p.id) limit 1")).rows[0];
+const B2_PROD_ID = B2_PROD.id;
+
+// Direct column UPDATE on products for gtin/mpn/barcode/condition_grade via manager (RLS + grants regression).
+await asRole("authenticated", MANAGER_ID, (tx) =>
+  tx.query("update public.products set gtin = $1, mpn = $2, barcode = $3, condition_grade = $4 where id = $5", ["4710009990011", "MPN-B2-X", "3700000099001", "open_box", B2_PROD_ID]),
+);
+const prodCond = (await db.query("select gtin, mpn, barcode, condition_grade from public.products where id=$1", [B2_PROD_ID])).rows[0];
+check("manager direct UPDATE of products gtin/mpn/barcode/condition_grade succeeds (column grants + RLS)", prodCond.gtin === "4710009990011" && prodCond.mpn === "MPN-B2-X" && prodCond.condition_grade === "open_box");
+await asRole("authenticated", SUPPORT_ID, (tx) => tx.query("update public.products set condition_grade = 'used' where id = $1", [B2_PROD_ID]));
+check("support UPDATE of products is filtered to 0 rows by manager-only RLS", (await db.query("select condition_grade from public.products where id=$1", [B2_PROD_ID])).rows[0].condition_grade === "open_box");
+const anonCondSel = await asRole("anon", null, (tx) => tx.query("select condition_grade from public.products where id = $1", [B2_PROD_ID]));
+check("anon can SELECT products condition_grade", anonCondSel.rows[0].condition_grade === "open_box");
+
+// Prebuilt upgrades CRUD + server-side pricing in place_order.
+const upgSaved = await asMgrRpc("admin_save_prebuilt_upgrades", {
+  p_product_id: B2_PROD_ID,
+  p_options: [
+    { slot_label: "RAM", label: "32 Go DDR5", price_delta: 4500, is_default: true, sort_order: 0, is_active: true },
+    { slot_label: "Stockage", label: "1 To NVMe", price_delta: 6000, sort_order: 1, is_active: true },
+  ],
+});
+const OPT_RAM = upgSaved.find((u) => u.slot_label === "RAM").id;
+const OPT_SSD = upgSaved.find((u) => u.slot_label === "Stockage").id;
+const anonUpgs = await asRole("anon", null, (tx) => tx.query("select id, label, price_delta from public.product_upgrade_options where product_id = $1 and is_active = true", [B2_PROD_ID]));
+check("anon can read active product_upgrade_options without is_staff permission error", anonUpgs.rows.length === 2);
+await expectFail("support cannot save prebuilt upgrades (manager-only)", () =>
+  asSupRpc("admin_save_prebuilt_upgrades", { p_product_id: B2_PROD_ID, p_options: [] }),
+);
+
+const uPrice0 = Number(B2_PROD.price);
+await resetRates();
+const upgOrder = await asAnonIp("203.0.113.101", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Upgrades Buyer", phone: "0555100101", wilaya_code: "16", city_id: CITY_16, address: "5 rue des Pins, Alger" },
+    delivery: { method: "home" },
+    items: [{ product_id: B2_PROD_ID, quantity: 2, upgrade_option_ids: [OPT_SSD, OPT_RAM] }],
+    payment_method: "cod",
+  },
+}));
+const upgOi = (await db.query("select unit_price, line_total, variant_label, selected_upgrades from public.order_items where order_id = $1", [upgOrder.order_id])).rows[0];
+check("prebuilt upgrade_option_ids adds server-side price_delta to unit price (base + 4500 + 6000)", Number(upgOi.unit_price) === uPrice0 + 10500 && Number(upgOi.line_total) === (uPrice0 + 10500) * 2, JSON.stringify(upgOi));
+check("prebuilt upgrades snapshotted into variant_label and selected_upgrades with component SKUs", upgOi.variant_label.includes("RAM: 32 Go DDR5") && upgOi.variant_label.includes("Stockage: 1 To NVMe") && upgOi.selected_upgrades.length === 2, upgOi.variant_label);
+await resetRates();
+await expectFail("invalid / foreign upgrade_option_ids rejected at checkout (no price tampering)", () =>
+  asAnonIp("203.0.113.102", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Tamper Buyer", phone: "0555100102", wilaya_code: "16", city_id: CITY_16, address: "5 rue des Pins, Alger" },
+      delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1, upgrade_option_ids: ["00000000-0000-4000-8000-000000000999"] }], payment_method: "cod",
+    },
+  })),
+);
+
+console.log("Batch 2: paid services pricing, order lines, A4 document totals");
+await resetRates();
+const svcOrder = await asAnonIp("203.0.113.103", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Services Buyer", phone: "0555100103", wilaya_code: "16", city_id: CITY_16, address: "9 rue Larbi Ben M'hidi, Alger" },
+    delivery: { method: "home" },
+    items: [{ product_id: B2_PROD_ID, quantity: 1 }],
+    services: ["assembly", "bios"],
+    payment_method: "cod",
+  },
+}));
+const svcRow = (await db.query("select subtotal, services_total, delivery_fee, total from public.orders where id=$1", [svcOrder.order_id])).rows[0];
+check("place_order services (assembly 2500 + bios 1000) computes services_total 3500 and includes in total", Number(svcRow.services_total) === 3500 && Number(svcRow.total) === Number(svcRow.subtotal) + 3500 + Number(svcRow.delivery_fee), JSON.stringify(svcRow));
+const svcLines = await db.query("select service_code, unit_price from public.order_service_lines where order_id=$1 order by service_code", [svcOrder.order_id]);
+check("order_service_lines stores snapshot rows for assembly and bios", svcLines.rows.length === 2 && svcLines.rows[0].service_code === "assembly");
+await expectFail("anon cannot read order_service_lines directly (staff only)", () =>
+  asRole("anon", null, (tx) => tx.query("select * from public.order_service_lines")),
+);
+const svcDoc = await asSupRpc("admin_get_order_document", { p_order_id: svcOrder.order_id, p_doc_type: "invoice" });
+check("invoice document includes service rows in items and services_total in totals", svcDoc.items.some((i) => i.sku === "SERVICE" || i.is_service === true) && Number(svcDoc.totals.services_total) === 3500, JSON.stringify({ count: svcDoc.items.length }));
+await resetRates();
+await expectFail("unknown service code in place_order is rejected", () =>
+  asAnonIp("203.0.113.104", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Bad Svc", phone: "0555100104", wilaya_code: "16", city_id: CITY_16, address: "9 rue Larbi, Alger" },
+      delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], services: ["nonexistent_service_x"], payment_method: "cod",
+    },
+  })),
+);
+
+console.log("Batch 2: delivery micro-fields & COD l'appoint cash tendered validation");
+await resetRates();
+const cashOrder = await asAnonIp("203.0.113.105", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Cash Tender Buyer", phone: "0555100105", wilaya_code: "16", city_id: CITY_16, address: "15 rue Franklin Roosevelt, Alger" },
+    delivery: { method: "home", landmark: "En face de la boulangerie El Baraka", time_slot: "afternoon", parcel_count: 2, fragile: true, cash_tendered: Number(svcRow.total) + 2000 },
+    items: [{ product_id: B2_PROD_ID, quantity: 1 }],
+    services: ["assembly"],
+    payment_method: "cod",
+  },
+}));
+const cashRow = (await db.query("select delivery_landmark, delivery_time_slot, cash_tendered, parcel_count, is_fragile from public.orders where id=$1", [cashOrder.order_id])).rows[0];
+check("delivery landmark, time_slot, parcel_count, fragile and COD cash_tendered persisted", cashRow.delivery_landmark.includes("El Baraka") && cashRow.delivery_time_slot === "afternoon" && Number(cashRow.cash_tendered) === Number(svcRow.total) + 2000 && cashRow.parcel_count === 2 && cashRow.is_fragile === true, JSON.stringify(cashRow));
+await resetRates();
+await expectFail("storefront COD cash_tendered below order total is rejected", () =>
+  asAnonIp("203.0.113.106", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Low Cash", phone: "0555100106", wilaya_code: "16", city_id: CITY_16, address: "15 rue Franklin, Alger" },
+      delivery: { method: "home", cash_tendered: 10 }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], payment_method: "cod",
+    },
+  })),
+);
+await resetRates();
+await expectFail("invalid delivery time_slot is rejected", () =>
+  asAnonIp("203.0.113.107", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Bad Slot", phone: "0555100107", wilaya_code: "16", city_id: CITY_16, address: "15 rue Franklin, Alger" },
+      delivery: { method: "home", time_slot: "midnight" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], payment_method: "cod",
+    },
+  })),
+);
+const exUpd = await asSupRpc("admin_update_order_delivery_extras", { p_order_id: cashOrder.order_id, p_delivery: { landmark: "Rue Didouche, pharmacie au coin", time_slot: "morning", parcel_count: 3, fragile: true } });
+check("staff can update order delivery extras via RPC", exUpd.time_slot === "morning" && Number(exUpd.parcel_count) === 3 && exUpd.landmark.includes("pharmacie"));
+
+console.log("Batch 2: credit_conso admin-only payment method, finance details & audit");
+await resetRates();
+await expectFail("storefront place_order rejects credit_conso online payment method", () =>
+  asAnonIp("203.0.113.108", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Credit Attempt", phone: "0555100108", wilaya_code: "16", city_id: CITY_16, address: "20 rue des Credit, Alger" },
+      delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], payment_method: "credit_conso",
+    },
+  })),
+);
+const ccOrder = await asMgrRpc("admin_create_order", {
+  p_order: {
+    customer: { full_name: "Credit Client", phone: "0555100109", wilaya_code: "16", address: "21 avenue Credit Alger" },
+    delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], payment_method: "credit_conso", source: "phone",
+  },
+});
+check("admin_create_order accepts credit_conso payment method", ccOrder.payment_method === "credit_conso");
+const finUpd = await asMgrRpc("admin_set_order_finance_details", { p_order_id: ccOrder.order_id, p_payment_method: "credit_conso", p_bank: "CPA", p_dossier_ref: "DOSS-CC-2027-01" });
+check("manager sets credit_conso finance bank and dossier ref", finUpd.payment_method === "credit_conso" && finUpd.finance_bank === "CPA" && finUpd.finance_dossier_ref === "DOSS-CC-2027-01");
+const finAudit = await db.query("select count(*)::int as n from public.admin_audit_log where entity_id=$1 and entity_table='orders'", [ccOrder.order_id]);
+check("finance details change is recorded in admin_audit_log", finAudit.rows[0].n >= 1);
+await expectFail("support cannot set finance payment details (manager-only)", () =>
+  asSupRpc("admin_set_order_finance_details", { p_order_id: ccOrder.order_id, p_payment_method: "cod" }),
+);
+
+console.log("Batch 2: phone reservations and expiry engine");
+const b2StockBeforeRes = Number((await db.query("select stock from public.products where id=$1", [B2_PROD_ID])).rows[0].stock);
+const resOrder = await asSupRpc("admin_create_order", {
+  p_order: {
+    customer: { full_name: "Reserve Client", phone: "0555100110", wilaya_code: "16", address: "3 rue Reserver Alger" },
+    delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], payment_method: "cod", is_reservation: true, reservation_hours: 24,
+  },
+});
+const resDb = (await db.query("select is_reservation, reservation_expires_at, status from public.orders where id=$1", [resOrder.order_id])).rows[0];
+const b2StockAfterRes = Number((await db.query("select stock from public.products where id=$1", [B2_PROD_ID])).rows[0].stock);
+check("reservation creates pending order holding stock with ~24h expiry", resDb.is_reservation === true && resDb.status === "pending" && b2StockAfterRes === b2StockBeforeRes - 1 && (new Date(resDb.reservation_expires_at).getTime() - Date.now()) > 23 * 3600 * 1000);
+// Expire only reservation by moving reservation_expires_at into the past; normal pending order remains untouched.
+await db.query("update public.orders set reservation_expires_at = now() - interval '1 minute' where id = $1", [resOrder.order_id]);
+const normalPending = await asMgrRpc("admin_create_order", {
+  p_order: { customer: { full_name: "Normal Pending", phone: "0555100111", wilaya_code: "16", address: "4 rue Normal Alger" }, delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], payment_method: "cod", status: "pending", source: "phone" },
+});
+const expRes = await asRole("service_role", null, async (tx) => {
+  await tx.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ role: "service_role" })]);
+  return rpc(tx, "expire_stale_pending_orders_core", { p_limit: 50 });
+});
+const resAfterExp = (await db.query("select status from public.orders where id=$1", [resOrder.order_id])).rows[0].status;
+const normAfterExp = (await db.query("select status from public.orders where id=$1", [normalPending.order_id])).rows[0].status;
+check("expiry engine expires overdue reservations but NOT fresh normal pending orders, restoring stock", expRes >= 1 && resAfterExp === "cancelled" && normAfterExp === "pending" && Number((await db.query("select stock from public.products where id=$1", [B2_PROD_ID])).rows[0].stock) === b2StockBeforeRes - 1);
+
+console.log("Batch 2: Trade-in ticketed photos, request lifecycle & offer promo codes");
+await resetRates();
+const tiTickets = await asAnonIp("203.0.113.111", (tx) => rpc(tx, "request_tradein_upload_tickets", { p_files: [{ name: "gpu.jpg", type: "image/jpeg", size: 80000 }] }));
+check("trade-in upload tickets mint tradein/YYYYMM/uuid.jpg paths", Array.isArray(tiTickets.paths) && /^tradein\/[0-9]{6}\/[0-9a-f-]{36}\.jpg$/.test(tiTickets.paths[0]), JSON.stringify(tiTickets));
+const tiConsume1 = await asAnonIp("203.0.113.112", (tx) => rpc(tx, "consume_upload_ticket", { p_bucket: "media", p_name: tiTickets.paths[0] }));
+const tiConsume2 = await asAnonIp("203.0.113.112", (tx) => rpc(tx, "consume_upload_ticket", { p_bucket: "media", p_name: tiTickets.paths[0] }));
+check("trade-in upload tickets consume once via shared ticket function (tradein/ regex allowed)", tiConsume1 === true && tiConsume2 === false);
+const tiUrl = "https://zclwdwelaoyzkmdrsygk.supabase.co/storage/v1/object/public/media/" + tiTickets.paths[0];
+await resetRates();
+const tiSub = await asAnonIp("203.0.113.113", (tx) => rpc(tx, "submit_trade_in_request", {
+  p_payload: { full_name: "Karim Trade", phone: "0555223344", item_type: "gpu", brand_model: "RTX 3060 Ti 8GB", condition_grade: "used_working", age_text: "2 ans", defects: "Boite absente", images: [tiUrl] },
+}));
+check("guest submits trade-in request with reference TRD-", tiSub.ok === true && tiSub.reference.startsWith("TRD-"));
+await resetRates();
+await expectFail("trade-in submit rejects external non-ticketed photo URLs", () =>
+  asAnonIp("203.0.113.114", (tx) => rpc(tx, "submit_trade_in_request", {
+    p_payload: { full_name: "Bad Img", phone: "0555223345", item_type: "gpu", brand_model: "RX 580", condition_grade: "used_working", images: ["https://evil.example.com/gpu.jpg"] },
+  })),
+);
+await expectFail("trade-in lookup with wrong phone is denied without leaking details", () =>
+  asAnonIp("203.0.113.115", (tx) => rpc(tx, "lookup_trade_in", { p_reference: tiSub.reference, p_phone: "0555999998" })),
+);
+const tiLook = await asAnonIp("203.0.113.116", (tx) => rpc(tx, "lookup_trade_in", { p_reference: tiSub.reference, p_phone: "0555223344" }));
+check("trade-in owner lookup returns status/offer fields without internal_note", tiLook.reference === tiSub.reference && tiLook.status === "submitted" && tiLook.internal_note === undefined);
+
+await expectFail("support cannot set trade-in offer amount (manager-only)", () =>
+  asSupRpc("admin_update_trade_in", { p_id: tiSub.id, p_offer_amount: 20000 }),
+);
+const tiStaffStatus = await asSupRpc("admin_update_trade_in", { p_id: tiSub.id, p_status: "reviewing" });
+check("support can move trade-in status to reviewing", tiStaffStatus.status === "reviewing");
+
+const tiOffer = await asMgrRpc("admin_update_trade_in", { p_id: tiSub.id, p_offer_amount: 35000, p_issue_promo: true, p_customer_note: "Offre de reprise 35 000 DA" });
+check("manager sets offer and issues single-use fixed promo code for buyback value", tiOffer.status === "offered" && Number(tiOffer.offer_amount) === 35000 && String(tiOffer.offer_promo_code).startsWith("TRD-"), JSON.stringify({ code: tiOffer.offer_promo_code }));
+
+// Redeem generated buyback promo code at storefront checkout (single use).
+await resetRates();
+const tiRedeem = await asAnonIp("203.0.113.117", (tx) => rpc(tx, "place_order", {
+  p_payload: {
+    customer: { full_name: "Trade Upgrade Buyer", phone: "0555223344", wilaya_code: "16", city_id: CITY_16, address: "8 rue Upgrade Alger" },
+    delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], promo_code: tiOffer.offer_promo_code, payment_method: "cod",
+  },
+}));
+check("trade-in promo code redeems fixed discount at checkout (capped at subtotal)", Number(tiRedeem.discount_total) === Math.min(35000, uPrice0), JSON.stringify(tiRedeem));
+await resetRates();
+await expectFail("single-use trade-in promo code cannot be redeemed twice", () =>
+  asAnonIp("203.0.113.118", (tx) => rpc(tx, "place_order", {
+    p_payload: {
+      customer: { full_name: "Trade Upgrade Buyer", phone: "0555223344", wilaya_code: "16", city_id: CITY_16, address: "8 rue Upgrade Alger" },
+      delivery: { method: "home" }, items: [{ product_id: B2_PROD_ID, quantity: 1 }], promo_code: tiOffer.offer_promo_code, payment_method: "cod",
+    },
+  })),
+);
+await expectFail("anon cannot SELECT trade_in_requests table directly", () =>
+  asRole("anon", null, (tx) => tx.query("select count(*) from public.trade_in_requests")),
+);
+
+console.log("Batch 2: review helpful votes, verified grant, gallery flag, on-site alerts & velocity forecast");
+const anonRevGrant = await asRole("anon", null, (tx) => tx.query("select is_verified, helpful_count, featured_in_gallery from public.product_reviews limit 1"));
+check("anon can SELECT is_verified, helpful_count and featured_in_gallery on product_reviews", anonRevGrant.rows.length >= 1 && anonRevGrant.rows[0].helpful_count !== undefined);
+const revVoteId = (await db.query("select id, helpful_count from public.product_reviews where status='approved' limit 1")).rows[0];
+const v1 = await asAnonIp("203.0.113.121", (tx) => rpc(tx, "vote_review_helpful", { p_review_id: revVoteId.id }));
+const v2 = await asAnonIp("203.0.113.121", (tx) => rpc(tx, "vote_review_helpful", { p_review_id: revVoteId.id }));
+const v3 = await asAnonIp("203.0.113.122", (tx) => rpc(tx, "vote_review_helpful", { p_review_id: revVoteId.id }));
+check("review helpful vote deduplicates per IP hash and counts distinct voters", v1.voted === true && Number(v1.helpful_count) === Number(revVoteId.helpful_count) + 1 && v2.voted === false && Number(v2.helpful_count) === Number(v1.helpful_count) && Number(v3.helpful_count) === Number(v1.helpful_count) + 1);
+
+const noPhotoRev = (await db.query("select id from public.product_reviews where jsonb_array_length(coalesce(images, '[]'::jsonb)) = 0 limit 1")).rows[0]?.id;
+if (noPhotoRev) {
+  await expectFail("review without photos cannot be featured in customer gallery", () =>
+    asSupRpc("admin_set_review_gallery_featured", { p_review_id: noPhotoRev, p_featured: true }),
+  );
+}
+await db.query("update public.product_reviews set status = 'approved' where id = $1", [photoReview.id]).catch(() => undefined);
+const photoRevId = (await db.query("select id from public.product_reviews where jsonb_array_length(coalesce(images, '[]'::jsonb)) > 0 limit 1")).rows[0]?.id;
+if (photoRevId) {
+  const gf = await asSupRpc("admin_set_review_gallery_featured", { p_review_id: photoRevId, p_featured: true });
+  check("review with photos can be toggled into customer builds gallery by staff", gf.featured_in_gallery === true);
+}
+
+// Alerts phone lookup over restock_notifications and price_alerts.
+const AL_PROD_1 = (await db.query("select id from public.products where status='active' limit 1")).rows[0].id;
+const AL_PROD_2 = (await db.query("select id from public.products where status='active' and price > 5000 limit 1 offset 3")).rows[0].id;
+await db.query("delete from public.restock_notifications where phone = '0555887766'");
+await db.query("delete from public.price_alerts where phone = '0555887766'");
+await db.query("insert into public.restock_notifications (product_id, phone, status) values ($1, '0555887766', 'pending')", [AL_PROD_1]);
+await db.query("insert into public.price_alerts (product_id, phone, reference_price, target_price, status) values ($1, '0555887766', 100000, 90000, 'active')", [AL_PROD_2]);
+await resetRates();
+const myAlerts = await asAnonIp("203.0.113.123", (tx) => rpc(tx, "get_my_alerts", { p_phone: "+213 555 88 77 66" }));
+check("get_my_alerts finds subscriber restock & price-drop alerts by phone with is_ready flags and no phone leak", myAlerts.length === 2 && myAlerts.some((a) => a.kind === "restock") && myAlerts.some((a) => a.kind === "price_drop" && a.reference_price === 100000) && myAlerts.every((a) => a.phone === undefined), JSON.stringify(myAlerts).slice(0, 180));
+await expectFail("get_my_alerts rejects malformed phone numbers", () =>
+  asAnonIp("203.0.113.124", (tx) => rpc(tx, "get_my_alerts", { p_phone: "12" })),
+);
+
+// Finance margin settings grants
+const finRatesSel = await asRole("anon", null, (tx) => tx.query("select finance_margin_percent, finance_insurance_percent from public.store_settings where id = 1"));
+check("anon can SELECT finance margin and insurance rates", finRatesSel.rows[0].finance_margin_percent !== undefined);
+await asRole("authenticated", MANAGER_ID, (tx) => tx.query("update public.store_settings set finance_margin_percent = 9.25 where id = 1"));
+check("manager can UPDATE finance_margin_percent on store_settings (column update grant)", Number((await db.query("select finance_margin_percent from public.store_settings where id=1")).rows[0].finance_margin_percent) === 9.25);
+
+// Stock velocity forecast
+await expectFail("support cannot read stock velocity forecast (manager-only)", () => asSupRpc("get_stock_velocity_forecast", { p_days: 30 }));
+const forecast = await asMgrRpc("get_stock_velocity_forecast", { p_days: 30, p_horizon_days: 14 });
+check("manager stock velocity forecast returns computed daily velocity & suggested reorder quantities", Array.isArray(forecast.items) && forecast.items.length > 0 && forecast.items.every((i) => i.avg_daily > 0 && i.suggested_order_qty >= 0), JSON.stringify(forecast.items[0]));
+
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();
 process.exit(failed ? 1 : 0);

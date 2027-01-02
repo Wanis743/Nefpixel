@@ -16,6 +16,7 @@ import { useAdminAuth } from "../AdminAuth";
 import { Badge, ConfirmDialog, EmptyState, ErrorBlock, KpiCard, LoadingBlock, PageHeader, Stars } from "../ui";
 import { REVIEW_STATUS_LABEL, REVIEW_STATUS_TONE } from "../status";
 import { adminLang, t } from "../i18n";
+import { setReviewGalleryFeatured } from "../../../lib/adminExtrasApi";
 
 import QuestionsPanel from "../components/QuestionsPanel";
 export default function Reviews() {
@@ -44,6 +45,16 @@ export default function Reviews() {
       toast.push(t("Review {status}.", { status: REVIEW_STATUS_LABEL[input.status].toLowerCase() }));
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
       void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+    },
+    onError: (err) => toast.push(errorMessage(err), "error"),
+  });
+
+  const galleryMutation = useMutation({
+    mutationFn: (input: { id: string; featured: boolean }) => setReviewGalleryFeatured(input.id, input.featured),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      void queryClient.invalidateQueries({ queryKey: ["storefront"] });
+      toast.push(t("Gallery feature updated."));
     },
     onError: (err) => toast.push(errorMessage(err), "error"),
   });
@@ -195,6 +206,12 @@ export default function Reviews() {
                     </small>
                   </div>
                   <div className="adm-review-actions">
+                    <button type="button" className={"adm-btn ghost sm " + (review.featuredInGallery ? "primary" : "")}
+                      disabled={galleryMutation.isPending || !(review.images && review.images.length) && !(reviewImagesQuery.data?.get(review.id)?.length)}
+                      title={t("Feature on the public customer builds gallery (requires photos)")}
+                      onClick={() => galleryMutation.mutate({ id: review.id, featured: !review.featuredInGallery })}>
+                      {review.featuredInGallery ? "★ " : "☆ "}{t("Gallery")}
+                    </button>
                     {review.status !== "approved" && (
                       <button
                         type="button"

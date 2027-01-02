@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   ShoppingCart,
   Store,
+  ArrowLeftRight,
   Star,
   Tag,
   Truck,
@@ -59,6 +60,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: "/admin/orders", label: "Orders", icon: ShoppingCart, min: "staff" },
       { to: "/admin/pos", label: "Point of sale (POS)", icon: Store, min: "staff" },
+      { to: "/admin/trade-ins", label: "Trade-ins (reprise)", icon: ArrowLeftRight, min: "staff" },
       { to: "/admin/catalog", label: "Catalog", icon: Package, min: "manager" },
       { to: "/admin/inventory", label: "Inventory", icon: Boxes, min: "manager" },
       { to: "/admin/suppliers", label: "Suppliers", icon: Factory, min: "manager" },

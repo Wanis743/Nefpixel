@@ -9,6 +9,9 @@ import { useToast } from "../../../components/Toast";
 import { requestRestockAlert, submitReview, uploadReviewPhotos } from "../../../lib/storefrontApi";
 import { normalizeAlgerianPhone, safeImageUrl } from "../../../lib/security";
 import { effectiveStock, unitPriceFor } from "../../../lib/pricing";
+import { groupUpgradeSlots } from "../../../lib/prebuilt";
+import ProductLightbox from "../ProductLightbox";
+import { voteReviewHelpful } from "../../../lib/storefrontExtrasApi";
 import { localized, formatDate } from "../../../lib/format";
 import type { Product } from "../../../lib/types";
 
@@ -26,6 +29,7 @@ export default function ProductPanel({
     catName,
     brandName,
     addToCart,
+    addPrebuiltToCart,
     fromPanel,
     backPanel,
     openPanel,
@@ -51,12 +55,28 @@ export default function ProductPanel({
   const [activeImage, setActiveImage] = useState<string | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState("");
   const [reviewFiles, setReviewFiles] = useState<File[]>([]);
+  const [selectedUpgradeIds, setSelectedUpgradeIds] = useState<string[]>([]);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [reviewStarFilter, setReviewStarFilter] = useState(0);
+  const [reviewOnlyPhotos, setReviewOnlyPhotos] = useState(false);
+  const [reviewSortHelpful, setReviewSortHelpful] = useState(false);
+  const [helpfulMap, setHelpfulMap] = useState<Record<string, number>>({});
+  const [votedIds, setVotedIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("np-review-votes") || "[]");
+      return Array.isArray(raw) ? raw.map(String).slice(0, 500) : [];
+    } catch {
+      return [];
+    }
+  });
   const [linkCopied, setLinkCopied] = useState(false);
   const product = productOverride ?? currentProduct;
   useEffect(() => {
     setActiveImage(null);
     setSelectedVariantId("");
     setReviewFiles([]);
+    setSelectedUpgradeIds([]);
+    setLightboxOpen(false);
   }, [product?.id]);
   useEffect(() => {
     if (!product) return;
@@ -119,6 +139,35 @@ export default function ProductPanel({
     new Set([activeImage, effectiveVariant?.imageUrl, product.imageUrl, ...product.gallery].filter(Boolean) as string[]),
   );
   const avg = reviews.length ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length : 0;
+  const filteredReviews = reviews
+    .filter((r) => (!reviewStarFilter || r.rating === reviewStarFilter) && (!reviewOnlyPhotos || (r.images && r.images.length > 0)))
+    .sort((a, b) => (reviewSortHelpful ? ((helpfulMap[b.id] ?? b.helpfulCount ?? 0) - (helpfulMap[a.id] ?? a.helpfulCount ?? 0)) : 0) || b.createdAt.localeCompare(a.createdAt));
+
+  async function handleHelpfulVote(reviewId: string) {
+    if (votedIds.includes(reviewId)) return;
+    try {
+      const res = await voteReviewHelpful(reviewId);
+      setHelpfulMap((prev) => ({ ...prev, [reviewId]: res.helpfulCount }));
+      const nextVoted = [...votedIds, reviewId].slice(-500);
+      setVotedIds(nextVoted);
+      try {
+        localStorage.setItem("np-review-votes", JSON.stringify(nextVoted));
+      } catch {
+        /* storage unavailable */
+      }
+      if (!res.voted) toast.push(t("Vous avez déjà voté pour cet avis.", "You already voted for this review.", "لقد صوّت على هذا التقييم مسبقاً."));
+    } catch (err) {
+      toast.push(errorText(err), "error");
+    }
+  }
+
+  function toggleUpgradeOption(slotLabel: string, optionId: string) {
+    setSelectedUpgradeIds((prev) => {
+      const siblings = (product?.prebuiltUpgrades || []).filter((u) => u.slotLabel === slotLabel).map((u) => u.id);
+      const rest = prev.filter((id) => !siblings.includes(id));
+      return prev.includes(optionId) ? rest : [...rest, optionId];
+    });
+  }
   const free = settings.freeShippingThreshold > 0 && cartSubtotal >= settings.freeShippingThreshold;
 
   function onReviewSubmit(e: FormEvent) {
@@ -180,7 +229,17 @@ export default function ProductPanel({
         )
       )}
       <div className="product-img">
-        <ProductImage product={product} src={activeImage ?? effectiveVariant?.imageUrl ?? product.imageUrl} />
+        <div style={{ cursor: "zoom-in" }} onClick={() => setLightboxOpen(true)} title={t("Cliquer pour agrandir", "Click to zoom", "انقر للتكبير")} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setLightboxOpen(true); } }} aria-label={t("Agrandir la photo du produit", "Zoom product image", "تكبير صورة المنتج")}>
+          <ProductImage product={product} src={activeImage ?? effectiveVariant?.imageUrl ?? product.imageUrl} />
+        </div>
+        {lightboxOpen && (
+          <ProductLightbox
+            images={galleryImages}
+            initialIndex={Math.max(0, galleryImages.indexOf((activeImage ?? effectiveVariant?.imageUrl ?? product.imageUrl) || ""))}
+            alt={product.name}
+            onClose={() => setLightboxOpen(false)}
+          />
+        )}
         <div className="tools">
           <FavButton product={product} />
           <CompareButton product={product} />
@@ -251,7 +310,46 @@ export default function ProductPanel({
           </div>
         </div>
       )}
-      <Price product={product} variant={effectiveVariant} />
+      {product.conditionGrade !== "new" && (
+        <div className="chip sm" style={{ justifySelf: "start", fontWeight: 700 }}>
+          {product.conditionGrade === "open_box"
+            ? t("Open box — déballé, non utilisé", "Open box — opened, unused", "Open box — مفتوح غير مستعمل")
+            : product.conditionGrade === "refurbished"
+              ? t("Reconditionné — vérifié en atelier", "Refurbished — workshop tested", "مجدّد — مفحوص في الورشة")
+              : t("Occasion testée en magasin", "Used — tested in store", "مستعمل — مفحوص في المحل")}
+          {product.warrantyMonths > 0 ? ` · ${product.warrantyMonths} ${t("mois de garantie", "months warranty", "شهر ضمان")}` : ""}
+        </div>
+      )}
+      {product.prebuiltUpgrades.length > 0 && (
+        <div className="soft" style={{ padding: 12, borderRadius: 12, display: "grid", gap: 10 }}>
+          <b style={{ fontSize: 13 }}>{t("Personnaliser ma configuration", "Customize this prebuilt PC", "تخصيص هذه التجميعة")}</b>
+          {groupUpgradeSlots(product.prebuiltUpgrades).map((group) => (
+            <div key={group.slotLabel} style={{ display: "grid", gap: 5 }}>
+              <span className="field-label" style={{ fontSize: 12 }}>{group.slotLabel}</span>
+              <div className="row wrap catalog-chip-row">
+                {group.options.map((opt) => {
+                  const selected = selectedUpgradeIds.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={"chip sm " + (selected ? "active" : "")}
+                      aria-pressed={selected}
+                      onClick={() => toggleUpgradeOption(group.slotLabel, opt.id)}
+                    >
+                      {opt.label} {opt.priceDelta > 0 ? `(+${money(opt.priceDelta)})` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          {selectedUpgradeIds.length > 0 && (
+            <small className="soft-text">{t("Options choisies :", "Selected upgrades:", "الخيارات المختارة:")} {product.prebuiltUpgrades.filter((u) => selectedUpgradeIds.includes(u.id)).map((u) => u.label).join(" · ")}</small>
+          )}
+        </div>
+      )}
+      <Price product={product} variant={effectiveVariant} extraDelta={product.prebuiltUpgrades.filter((u) => selectedUpgradeIds.includes(u.id)).reduce((sum, u) => sum + u.priceDelta, 0)} />
       {product.priceTiers.length > 0 && (
         <div className="soft" style={{ padding: 12, borderRadius: 12 }}>
           <b style={{ fontSize: 13 }}>{t("Tarifs dégressifs (quantité)", "Quantity discounts", "أسعار الجملة حسب الكمية")}</b>
@@ -302,7 +400,7 @@ export default function ProductPanel({
         type="button"
         className="cta"
         disabled={lineStock <= 0 && !product.preorderEnabled}
-        onClick={() => addToCart([product.id], true, effectiveVariant?.id || null)}
+        onClick={() => (product.prebuiltUpgrades.length > 0 ? addPrebuiltToCart(product.id, effectiveVariant?.id || null, selectedUpgradeIds, 1, true) : addToCart([product.id], true, effectiveVariant?.id || null))}
       >
         <ShoppingBag />
         {lineStock > 0
@@ -347,8 +445,23 @@ export default function ProductPanel({
         {reviews.length === 0 ? (
           <p>{t("Aucun avis publié pour le moment.", "No reviews yet.", "لا توجد تقييمات بعد.")}</p>
         ) : (
+          <>
+          <div className="row wrap" style={{ gap: 8, marginBottom: 10, alignItems: "center" }}>
+            <select value={reviewStarFilter} onChange={(e) => setReviewStarFilter(Number(e.target.value))} aria-label={t("Filtrer par note", "Filter by stars", "فلتر حسب التقييم")} style={{ width: "auto" }}>
+              <option value={0}>{t("Toutes les notes", "All ratings", "كل التقييمات")}</option>
+              {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n} ★</option>)}
+            </select>
+            <label className="row chip sm" style={{ gap: 5, cursor: "pointer" }}>
+              <input type="checkbox" checked={reviewOnlyPhotos} onChange={(e) => setReviewOnlyPhotos(e.target.checked)} />
+              {t("Avec photos", "With photos", "مع صور")}
+            </label>
+            <button type="button" className={"chip sm " + (reviewSortHelpful ? "active" : "")} onClick={() => setReviewSortHelpful((v) => !v)}>
+              {t("Trier par utilité", "Sort by helpful", "الأكثر فائدة")}
+            </button>
+            <small className="soft-text">{filteredReviews.length}/{reviews.length}</small>
+          </div>
           <div className="review-list">
-            {reviews.map((review) => (
+            {filteredReviews.map((review) => (
               <article key={review.id} className="review">
                 <div className="spread">
                   <b>{review.authorName}</b>{review.isVerified && <span className="verified-review-tag">✓ {t("Achat vérifié", "Verified purchase", "شراء موثّق")}</span>}
@@ -373,10 +486,21 @@ export default function ProductPanel({
                     })}
                   </div>
                 )}
-                <small>{formatDate(review.createdAt, langKey)}</small>
+                <div className="row wrap" style={{ justifyContent: "space-between", marginTop: 6, alignItems: "center" }}>
+                  <small>{formatDate(review.createdAt, langKey)}</small>
+                  <button
+                    type="button"
+                    className="chip sm"
+                    disabled={votedIds.includes(review.id)}
+                    onClick={() => void handleHelpfulVote(review.id)}
+                  >
+                    👍 {t("Utile", "Helpful", "مفيد")} ({helpfulMap[review.id] ?? review.helpfulCount ?? 0})
+                  </button>
+                </div>
               </article>
             ))}
           </div>
+          </>
         )}
 
         <details className="review-form-wrap">

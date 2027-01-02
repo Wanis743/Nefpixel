@@ -1,5 +1,6 @@
 import { useState } from "react";
 import DashboardExtraPanels from "../components/DashboardExtraPanels";
+import StockVelocityCard from "../components/StockVelocityCard";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -498,6 +499,7 @@ export default function Dashboard() {
         </div>
       </section>
       <DashboardExtraPanels />
+      <StockVelocityCard />
     </>
   );
 }

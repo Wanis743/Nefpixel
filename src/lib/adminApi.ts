@@ -377,6 +377,7 @@ export interface ProductInput {
   gtin?: string;
   mpn?: string;
   barcode?: string;
+  conditionGrade?: string;
 }
 
 function imageUrlOrNull(value: string | null | undefined, label: string): string | null {
@@ -421,6 +422,7 @@ function productPayload(input: ProductInput) {
     ...(input.gtin !== undefined ? { gtin: input.gtin.trim() || null } : {}),
     ...(input.mpn !== undefined ? { mpn: input.mpn.trim() } : {}),
     ...(input.barcode !== undefined ? { barcode: input.barcode.trim() } : {}),
+    ...(input.conditionGrade !== undefined ? { condition_grade: input.conditionGrade } : {}),
   };
 }
 
@@ -430,12 +432,13 @@ export async function saveProduct(input: ProductInput, id?: string): Promise<Pro
   let res = id
     ? await sb.from("products").update(payload).eq("id", id).select("*")
     : await sb.from("products").insert({ ...payload, stock: input.stock }).select("*");
-  if (res.error && /column|schema cache|PGRST204|42703/i.test(res.error.message) && ("gtin" in payload || "mpn" in payload || "barcode" in payload)) {
+  if (res.error && /column|schema cache|PGRST204|42703/i.test(res.error.message) && ("gtin" in payload || "mpn" in payload || "barcode" in payload || "condition_grade" in payload)) {
     // Pre-migration database (before catalog_variants_bundles_tiers applied): retry without new identifier columns.
     const fallback = { ...payload } as Record<string, unknown>;
     delete fallback.gtin;
     delete fallback.mpn;
     delete fallback.barcode;
+    delete fallback.condition_grade;
     res = id
       ? await sb.from("products").update(fallback as unknown as typeof payload).eq("id", id).select("*")
       : await sb.from("products").insert({ ...fallback, stock: input.stock } as unknown as typeof payload).select("*");
@@ -852,6 +855,8 @@ export interface SettingsInput {
   timbreRatePercent?: number;
   timbreFixedAmount?: number;
   timbreMaxAmount?: number;
+  financeMarginPercent?: number;
+  financeInsurancePercent?: number;
 }
 
 export async function saveSettings(input: SettingsInput): Promise<StoreSettings> {
@@ -898,6 +903,8 @@ export async function saveSettings(input: SettingsInput): Promise<StoreSettings>
           timbre_rate_percent: Math.max(0, Number(input.timbreRatePercent ?? 0)),
           timbre_fixed_amount: Math.max(0, Number(input.timbreFixedAmount ?? 0)),
           timbre_max_amount: Math.max(0, Number(input.timbreMaxAmount ?? 0)),
+          ...(input.financeMarginPercent !== undefined ? { finance_margin_percent: Math.max(0, Number(input.financeMarginPercent)) } : {}),
+          ...(input.financeInsurancePercent !== undefined ? { finance_insurance_percent: Math.max(0, Number(input.financeInsurancePercent)) } : {}),
         }
       : basePayload;
 
@@ -1076,6 +1083,9 @@ export interface ManualOrderPayload {
   status: "pending" | "confirmed";
   notes: string;
   delivery_fee_override?: number;
+  services?: string[];
+  is_reservation?: boolean;
+  reservation_hours?: number;
 }
 
 export interface ManualOrderResult {

@@ -18,6 +18,8 @@ export function makeProduct(overrides: Partial<Product> = {}): Product {
     mpn: "",
     barcode: "",
     isBundle: false,
+    conditionGrade: "new",
+    prebuiltUpgrades: [],
     variants: [],
     priceTiers: [],
     bundleItems: [],

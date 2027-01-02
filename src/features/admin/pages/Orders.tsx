@@ -40,6 +40,8 @@ import { adminDir, adminLang, t } from "../i18n";
 
 import { openOrderDocumentPrint } from "../../../lib/orderDoc";
 import OrderRefundsPanel from "../components/OrderRefundsPanel";
+import OrderExtrasPanel from "../components/OrderExtrasPanel";
+import ReservationButton from "../components/ReservationButton";
 const STATUSES: OrderStatus[] = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled", "returned"];
 const PAGE_SIZE = 10;
 
@@ -244,7 +246,8 @@ export default function Orders() {
         <>
           <span className="adm-count-pill">{t("{n} orders", { n: formatNumber(ordersQuery.data?.length ?? 0, adminLang()) })}</span>
           <button type="button" className="adm-btn primary" onClick={() => setNewOrderOpen(true)}>
-            <Plus /> {t("New order")}</button>
+            <Plus />
+      <div style={{ marginBottom: 10 }}><ReservationButton /></div> {t("New order")}</button>
           <button type="button" className="adm-btn ghost" onClick={exportCsv} disabled={!filtered.length}>
             <Download /> {t("Export CSV")}</button>
         </>
@@ -835,6 +838,7 @@ function OrderDetail({
         </small>
       </section>
 
+      <OrderExtrasPanel order={order} />
       <OrderRefundsPanel order={order} items={items} />
 
       <section className="adm-panel">

@@ -89,7 +89,7 @@ function AccountPanel() {
 
 function ComparePanel() {
   const ctx = useStorefront();
-  const { compare, products, viewProduct, toggleCompare, addToCart, t, brandName, browse } = ctx;
+  const { compare, products, viewProduct, toggleCompare, addToCart, t, brandName, browse, to } = ctx;
   const items = compare
     .map((id) => products.find((p) => p.id === id))
     .filter((p): p is NonNullable<typeof p> => Boolean(p));
@@ -115,6 +115,9 @@ function ComparePanel() {
           "قارن حتى 4 منتجات جنبا إلى جنب.",
         )}
       </p>
+      <a className="chip" href={to('/compare') + '?items=' + encodeURIComponent(items.map((p) => p.slug).join(','))} target="_self">
+        {t("Ouvrir en page partageable", "Open shareable page", "فتح صفحة قابلة للمشاركة")}
+      </a>
       <div className="compare-grid" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
         {items.map((product) => (
           <article key={product.id} className="compare-card">
@@ -412,7 +415,7 @@ export default function Panels() {
                 </p>
               )}
               {bag.map((entry) => {
-                const { product, quantity, variant, unitPrice, key } = entry;
+                const { product, quantity, variant, unitPrice, key, upgradeLabels } = entry;
                 const cap = cartCapFor(product, variant, productById);
                 const nextTier = nextPriceTier(product, quantity);
                 const tierHint = nextTier
@@ -427,7 +430,8 @@ export default function Panels() {
                     <div className="row" style={{ justifyContent: "space-between", gap: 8, width: "100%" }}>
                       <MiniProduct product={product} />
                     </div>
-                    {(variant || tierHint || product.isBundle) && (
+                    {upgradeLabels ? <small style={{ fontSize: 11, fontWeight: 600 }}>{upgradeLabels}</small> : null}
+                    {(variant || tierHint || product.isBundle || upgradeLabels) && (
                       <small className="soft-text" style={{ fontSize: 12 }}>
                         {variant ? <><b>{variant.label}</b> · </> : null}
                         <span>{money(unitPrice)} / {t("unité", "unit", "وحدة")}</span>

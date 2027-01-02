@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
-import { Download, Upload, X } from "lucide-react";
+import { Download, Upload, X, Printer } from "lucide-react";
+import { renderShelfBarcodeLabelsHtml } from "../../../lib/shippingLabels";
+import { openPrintHtml } from "../../../lib/printHtml";
 import type { Brand, Category, Product } from "../../../lib/types";
 import {
   bulkAdjustStock,
@@ -176,6 +178,14 @@ export function CatalogBulkBar({
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button type="button" className="adm-btn ghost sm" onClick={() => exportProducts(targets.length ? targets : filteredProducts)}>
             <Download size={14} /> {targets.length ? t("Export selected CSV") : t("Export filtered CSV")}
+          </button>
+          <button type="button" className="adm-btn ghost sm" disabled={!selectedIds.length} onClick={() => {
+            const chosen = allProducts.filter((p) => selectedIds.includes(p.id));
+            if (!chosen.length) return;
+            const html = renderShelfBarcodeLabelsHtml(chosen.map((p) => ({ name: p.name, sku: p.sku, price: p.price, barcode: p.barcode })), "NEFPIXEL", { layout: "sheet" });
+            if (!openPrintHtml(html, "width=980,height=920")) window.alert(t("Allow pop-ups to print."));
+          }}>
+            <Printer size={14} /> {t("Print barcode labels")}
           </button>
           <button type="button" className="adm-btn primary sm" onClick={onOpenImport}>
             <Upload size={14} /> {t("Import CSV")}

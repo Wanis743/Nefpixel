@@ -9,6 +9,7 @@ import { trackMetaEvent } from "../../../lib/metaPixel";
 import type { PaymentMethod, PlaceOrderResult } from "../../../lib/types";
 import { errorMessage } from "../../../lib/supabase";
 import { effectiveStock, timbreFor } from "../../../lib/pricing";
+import { localizePath } from "../../../lib/localeUrl";
 import { slugify } from "../../../lib/format";
 import {
   clearCheckoutIdempotencyKey,
@@ -44,6 +45,10 @@ export default function CheckoutPanel() {
     closePanel,
     capabilities,
     productById,
+    servicesCatalog,
+    selectedServiceCodes,
+    toggleServiceCode,
+    servicesTotal,
   } = ctx;
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -59,6 +64,7 @@ export default function CheckoutPanel() {
     cib: ["CIB", "CIB", "CIB"],
     edahabia: ["Edahabia", "Edahabia", "Edahabia"],
     bank_transfer: ["Virement bancaire", "Bank transfer", "تحويل بنكي"],
+      credit_conso: ["Crédit bancaire (dossier)", "Bank credit (financing)", "قرض بنكي (ملف تمويل)"],
   };
 
   const [fullName, setFullName] = useState("");
@@ -66,6 +72,11 @@ export default function CheckoutPanel() {
   const [email, setEmail] = useState("");
   const [street, setStreet] = useState("");
   const [notes, setNotes] = useState("");
+  const [landmark, setLandmark] = useState("");
+  const [timeSlot, setTimeSlot] = useState("");
+  const [cashTenderedInput, setCashTenderedInput] = useState("");
+  const [parcelCount, setParcelCount] = useState(1);
+  const [isFragile, setIsFragile] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(enabledMethods[0] ?? "cod");
   const [promoInput, setPromoInput] = useState("");
   const [formError, setFormError] = useState("");
@@ -184,7 +195,7 @@ export default function CheckoutPanel() {
   const emailClean = email.trim().toLowerCase();
   const needsAddress = !address.relay && !address.pickup;
   const selectedMethodLabel = methodLabels[paymentMethod];
-  const timbrePreview = timbreFor(settings, paymentMethod, Math.max(0, cartSubtotal - discountTotal) + deliveryFee);
+  const timbrePreview = timbreFor(settings, paymentMethod, orderTotal);
   const totalWithTimbre = orderTotal + timbrePreview;
 
   function validate(): string {
@@ -209,6 +220,9 @@ export default function CheckoutPanel() {
     }
     if (needsAddress && stripControl(street, 300).length < 5) {
       return t("Veuillez saisir votre adresse complète.", "Please enter your full street address.", "يرجى إدخال عنوانك الكامل.");
+    }
+    if (paymentMethod === "cod" && cashTenderedInput.trim() !== "" && Number(cashTenderedInput) < totalWithTimbre) {
+      return t("Le montant à préparer doit être supérieur ou égal au total à payer.", "Prepared cash amount must be at least the order total.", "المبلغ المجهّز يجب أن يكون مساوياً أو أكبر من المجموع.");
     }
     if (!enabledMethods.length) {
       return t(
@@ -253,8 +267,21 @@ export default function CheckoutPanel() {
             ? "Retrait en magasin"
             : `Relay pickup${currentCityName ? ` — ${stripControl(currentCityName, 80)}` : ""}`,
       },
-      delivery: { method: address.pickup ? "pickup" : address.relay ? "relay" : "home" },
-      items: bag.map((entry) => ({ product_id: entry.product.id, quantity: entry.quantity, ...(entry.variant ? { variant_id: entry.variant.id } : {}) })),
+      delivery: {
+        method: address.pickup ? "pickup" : address.relay ? "relay" : "home",
+        ...(stripControl(landmark, 160) ? { landmark: stripControl(landmark, 160) } : {}),
+        ...(timeSlot ? { time_slot: timeSlot } : {}),
+        ...(paymentMethod === "cod" && Number(cashTenderedInput) > 0 ? { cash_tendered: Math.round(Number(cashTenderedInput)) } : {}),
+        ...(parcelCount > 1 ? { parcel_count: parcelCount } : {}),
+        ...(isFragile ? { fragile: true } : {}),
+      },
+      items: bag.map((entry) => ({
+        product_id: entry.product.id,
+        quantity: entry.quantity,
+        ...(entry.variant ? { variant_id: entry.variant.id } : {}),
+        ...(entry.upgradeIds && entry.upgradeIds.length ? { upgrade_option_ids: entry.upgradeIds } : {}),
+      })),
+      ...(selectedServiceCodes.length ? { services: selectedServiceCodes } : {}),
       ...(capabilities.extendedCatalog
         ? { fbp: readCookieSafe("_fbp"), fbc: readCookieSafe("_fbc") }
         : {}),
@@ -279,7 +306,7 @@ export default function CheckoutPanel() {
       `${settings.storeName} — ${t("Récapitulatif", "Order summary", "ملخص الطلب")}`,
       `${t("Date", "Date", "التاريخ")}: ${new Date().toLocaleString(langKey === "ar" ? "ar-DZ" : langKey === "en" ? "en-GB" : "fr-DZ")}`,
       "",
-      ...bag.map((entry) => `${entry.quantity} × ${entry.product.name}${entry.variant ? ` (${entry.variant.label})` : ""} — ${money(entry.unitPrice * entry.quantity)}`),
+      ...bag.map((entry) => `${entry.quantity} × ${entry.product.name}${entry.variant ? ` (${entry.variant.label})` : ""}${entry.upgradeLabels ? ` [${entry.upgradeLabels}]` : ""} — ${money(entry.unitPrice * entry.quantity)}`),
       "",
       `${t("Sous-total", "Subtotal", "المجموع الجزئي")}: ${money(cartSubtotal)}`,
       ...(discountTotal > 0 ? [`${t("Remise", "Discount", "الخصم")} (${promoCode}): −${money(discountTotal)}`] : []),
@@ -314,7 +341,66 @@ export default function CheckoutPanel() {
       <section className="checkout-block">
         <h3>{t("1 · Livraison", "1 · Delivery", "1 · التوصيل")}</h3>
         <DeliveryFields />
-      </section>
+          <div className="stack" style={{ display: "grid", gap: 8, marginTop: 12 }}>
+            <label>
+              {t("Point de repère (optionnel — facilite la livraison)", "Landmark / directions (optional — helps courier)", "نقطة دالة / علامة مميزة (اختياري)")}
+              <input value={landmark} onChange={(e) => setLandmark(e.target.value)} maxLength={160} placeholder={t("Ex. en face de la boulangerie, 2e étage…", "e.g. opposite bakery, 2nd floor…", "مثال: مقابل المخبزة، الطابق الثاني…")} />
+            </label>
+            <label>
+              {t("Créneau de livraison préféré", "Preferred delivery window", "الفترة المفضلة للتوصيل")}
+              <select value={timeSlot} onChange={(e) => setTimeSlot(e.target.value)}>
+                <option value="">{t("Standard — selon tournée du livreur", "Standard — courier route", "عادي — حسب مسار الساعي")}</option>
+                <option value="morning">{t("Matin (9h00 – 12h00)", "Morning (9:00 – 12:00)", "صباحاً (09:00 – 12:00)")}</option>
+                <option value="afternoon">{t("Après-midi (14h00 – 18h00)", "Afternoon (14:00 – 18:00)", "بعد الظهر (14:00 – 18:00)")}</option>
+                <option value="call_before">{t("Appeler avant passage", "Call before arrival", "الاتصال قبل الوصول")}</option>
+              </select>
+            </label>
+            <div className="row wrap" style={{ gap: 10, alignItems: "center" }}>
+              <label className="row" style={{ gap: 6, fontSize: 13 }}>
+                <input type="checkbox" checked={isFragile} onChange={(e) => setIsFragile(e.target.checked)} />
+                {t("Colis fragile", "Fragile package", "طرد قابل للكسر")}
+              </label>
+              <label className="row" style={{ gap: 6, fontSize: 13 }}>
+                {t("Nb colis", "Parcels", "عدد الطرود")}
+                <select value={parcelCount} onChange={(e) => setParcelCount(Number(e.target.value))} style={{ width: 70 }}>
+                  {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+            </div>
+            {paymentMethod === "cod" && (
+              <label>
+                {t("L'appoint : montant en espèces que vous préparerez (optionnel)", "'L'appoint': cash amount you will prepare (optional)", "المبلغ النقدي الذي ستجهّزه للدفع (اختياري)")}
+                <input type="number" min={0} step={100} dir="ltr" value={cashTenderedInput} onChange={(e) => setCashTenderedInput(e.target.value)} placeholder={String(Math.round(totalWithTimbre))} />
+              </label>
+            )}
+            {paymentMethod === "cod" && Number(cashTenderedInput) >= totalWithTimbre && Number(cashTenderedInput) > 0 && (
+              <div className="soft" style={{ padding: 8, borderRadius: 8, fontSize: 13, fontWeight: 700 }}>
+                {t("Monnaie à rendre au livreur :", "Change the courier returns to you:", "الباقي الذي يُرجعه لك الساعي:")} <b>{money(Math.round(Number(cashTenderedInput)) - Math.round(totalWithTimbre))}</b>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {servicesCatalog.length > 0 && (
+          <section className="checkout-block">
+            <h3>{t("1 bis · Services en magasin (optionnel)", "1 bis · Optional store services", "خدمات إضافية في المحل (اختياري)")}</h3>
+            <div style={{ display: "grid", gap: 8 }}>
+              {servicesCatalog.map((srv) => {
+                const checked = selectedServiceCodes.includes(srv.code);
+                return (
+                  <label key={srv.code} className="row soft" style={{ justifyContent: "space-between", padding: 10, borderRadius: 10, cursor: "pointer", gap: 8 }}>
+                    <span className="row" style={{ gap: 8 }}>
+                      <input type="checkbox" checked={checked} onChange={() => toggleServiceCode(srv.code)} />
+                      <span>{t(srv.name.fr, srv.name.en, srv.name.ar)}</span>
+                    </span>
+                    <b>+{money(srv.price)}</b>
+                  </label>
+                );
+              })}
+            </div>
+            <small className="soft-text">{t("Les prestations sont réalisées en magasin et ajoutées au total (stock produits inchangé).", "Services are performed in-store and added to your total (product stock unaffected).", "تُنفّذ الخدمات في المحل وتُضاف إلى المجموع.")}</small>
+          </section>
+        )}
 
       <section className="checkout-block">
         <h3>{t("2 · Coordonnées", "2 · Contact details", "2 · معلومات الاتصال")}</h3>
@@ -474,6 +560,13 @@ export default function CheckoutPanel() {
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} maxLength={500} />        </label>
       </section>
 
+      <div className="soft" style={{ padding: 10, borderRadius: 10, fontSize: 12.5, marginBottom: 10 }}>
+        {t("Vous souhaitez payer à crédit via votre banque (crédit conso) ?", "Want to pay via bank consumer credit (crédit conso)?", "ترغب في الدفع عبر قرض استهلاكي بنكي؟")}{" "}
+        <a href={localizePath("/financement", langKey)} className="link" style={{ fontWeight: 700 }}>
+          {t("Simuler & télécharger le proforma bancaire", "Simulate & download bank proforma", "احسب وحمّل الفاتورة الشكلية للبنك")}
+        </a>
+      </div>
+
       <div className="soft checkout-summary">
         <div className="spread">
           <span>{t("Sous-total", "Subtotal", "المجموع الجزئي")}</span>
@@ -489,6 +582,12 @@ export default function CheckoutPanel() {
           <span>{t("Livraison", "Delivery", "التوصيل")}</span>
           <b>{money(deliveryFee)}</b>
         </div>
+        {servicesTotal > 0 && (
+          <div className="spread">
+            <span>{t("Prestations / services", "Store services", "خدمات المحل")}</span>
+            <b>{money(servicesTotal)}</b>
+          </div>
+        )}
         {timbrePreview > 0 && (
           <div className="spread">
             <span>{t("Timbre fiscal (paiement espèces)", "Stamp duty (cash payment)", "الطابع الجبائي (الدفع نقدا)")}</span>

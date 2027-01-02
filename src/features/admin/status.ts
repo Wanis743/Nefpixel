@@ -78,6 +78,7 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = labelMap<Paym
   cib: "CIB",
   edahabia: "Edahabia",
   bank_transfer: "Bank transfer",
+  credit_conso: "Bank credit (crédit conso)",
 });
 
 export const CUSTOMER_STATUS_LABEL: Record<CustomerStatus, string> = labelMap<CustomerStatus>({

@@ -52,6 +52,7 @@ export interface OrderDocument {
     tax_base: number;
     tax_amount: number;
     timbre_amount?: number;
+    services_total?: number;
     refunded_amount?: number;
   };
   payment: { method: string; status: string; refunded_amount?: number; timbre_amount?: number };
@@ -92,7 +93,7 @@ function docDate(iso: string | null | undefined, lang: string): string {
 export function docLabels(lang: string) {
   if (lang === "ar") {
     return {
-      quote: "عرض أسعار", invoice: "فاتورة", receipt: "وصل دفع", credit_note: "إشعار دائن (أفوار)", timbre: "الطابع الجبائي", refundedLabel: "المبلغ المسترجع", reasonLabel: "السبب", thankYou: "شكراً لتسوقكم معنا", changeLabel: "الباقي", tenderedLabel: "المبلغ المدفوع",
+      quote: "عرض أسعار", invoice: "فاتورة", receipt: "وصل دفع", credit_note: "إشعار دائن (أفوار)", services: "الخدمات", timbre: "الطابع الجبائي", refundedLabel: "المبلغ المسترجع", reasonLabel: "السبب", thankYou: "شكراً لتسوقكم معنا", changeLabel: "الباقي", tenderedLabel: "المبلغ المدفوع",
       number: "رقم المستند", issued: "التاريخ", validUntil: "صالح إلى غاية", refOrder: "رقم الطلب",
       customer: "الزبون", delivery: "التوصيل", methodHome: "توصيل للمنزل", methodRelay: "نقطة استلام", methodPickup: "استلام من المحل (مجاني)",
       product: "المنتج", qty: "الكمية", unit: "سعر الوحدة", totalRow: "المجموع",
@@ -105,7 +106,7 @@ export function docLabels(lang: string) {
   }
   if (lang === "en") {
     return {
-      quote: "QUOTATION (DEVIS)", invoice: "INVOICE", receipt: "PAYMENT RECEIPT", credit_note: "CREDIT NOTE (AVOIR)", timbre: "Stamp duty (Timbre)", refundedLabel: "Refunded amount", reasonLabel: "Reason", thankYou: "Thank you for shopping with us", changeLabel: "Change due", tenderedLabel: "Cash received",
+      quote: "QUOTATION (DEVIS)", invoice: "INVOICE", receipt: "PAYMENT RECEIPT", credit_note: "CREDIT NOTE (AVOIR)", services: "Services", timbre: "Stamp duty (Timbre)", refundedLabel: "Refunded amount", reasonLabel: "Reason", thankYou: "Thank you for shopping with us", changeLabel: "Change due", tenderedLabel: "Cash received",
       number: "Document no.", issued: "Issued", validUntil: "Valid until", refOrder: "Order ref.",
       customer: "Customer", delivery: "Delivery", methodHome: "Home delivery", methodRelay: "Relay office", methodPickup: "In-store pickup (free)",
       product: "Item", qty: "Qty", unit: "Unit price", totalRow: "Total",
@@ -117,7 +118,7 @@ export function docLabels(lang: string) {
     };
   }
   return {
-    quote: "DEVIS", invoice: "FACTURE", receipt: "REÇU DE PAIEMENT", credit_note: "AVOIR (NOTE DE CRÉDIT)", timbre: "Timbre fiscal", refundedLabel: "Montant remboursé", reasonLabel: "Motif", thankYou: "Merci de votre confiance", changeLabel: "Monnaie à rendre", tenderedLabel: "Montant reçu",
+    quote: "DEVIS", invoice: "FACTURE", receipt: "REÇU DE PAIEMENT", credit_note: "AVOIR (NOTE DE CRÉDIT)", services: "Prestations", timbre: "Timbre fiscal", refundedLabel: "Montant remboursé", reasonLabel: "Motif", thankYou: "Merci de votre confiance", changeLabel: "Monnaie à rendre", tenderedLabel: "Montant reçu",
     number: "N° document", issued: "Date d’émission", validUntil: "Valable jusqu’au", refOrder: "N° commande",
     customer: "Client", delivery: "Livraison", methodHome: "Livraison à domicile", methodRelay: "Point relais", methodPickup: "Retrait en magasin (gratuit)",
     product: "Désignation", qty: "Qté", unit: "P.U.", totalRow: "Montant",
@@ -169,6 +170,7 @@ export function renderOrderDocumentHtml(doc: OrderDocument, lang = "fr"): string
 
   const totalsRows = [
     doc.doc_type !== "credit_note" ? `<div><span>${escapeDocHtml(L.subtotal)}</span><span>${escapeDocHtml(money(doc.totals.subtotal))}</span></div>` : "",
+    Number(doc.totals.services_total || 0) > 0 ? `<div><span>${escapeDocHtml((L as Record<string, string>).services || "Prestations")}</span><span>${escapeDocHtml(money(Number(doc.totals.services_total)))}</span></div>` : "",
     Number(doc.totals.discount_total) > 0
       ? `<div><span>${escapeDocHtml(L.discount)}${doc.totals.promo_code ? ` (${escapeDocHtml(doc.totals.promo_code)})` : ""}</span><span>−${escapeDocHtml(money(doc.totals.discount_total))}</span></div>`
       : "",

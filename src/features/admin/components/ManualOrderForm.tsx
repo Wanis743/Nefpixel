@@ -15,6 +15,7 @@ import type { Product } from "../../../lib/types";
 import { useToast } from "../../../components/Toast";
 import { Drawer } from "../ui";
 import { adminLang, t } from "../i18n";
+import { listServiceCatalogAdmin } from "../../../lib/adminExtrasApi";
 
 export function ManualOrderDrawer({
   open,
@@ -40,6 +41,8 @@ export function ManualOrderDrawer({
   const [method, setMethod] = useState<"home" | "relay" | "pickup">("home");
   const [payMethod, setPayMethod] = useState("cod");
   const [payStatus, setPayStatus] = useState("unpaid");
+  const [serviceCodes, setServiceCodes] = useState<string[]>([]);
+  const servicesQ = useQuery({ queryKey: ["admin", "service-catalog"], queryFn: listServiceCatalogAdmin, retry: false });
   const [orderStatus, setOrderStatus] = useState<"pending" | "confirmed">("confirmed");
   const [notes, setNotes] = useState("");
   const [feeOverride, setFeeOverride] = useState("");
@@ -129,6 +132,7 @@ export function ManualOrderDrawer({
       items: lines.map((l) => ({ product_id: l.product.id, quantity: l.quantity })),
       payment_method: payMethod,
       payment_status: payStatus,
+      ...(serviceCodes.length ? { services: serviceCodes } : {}),
       source,
       status: orderStatus,
       notes: notes.trim(),
@@ -236,13 +240,27 @@ export function ManualOrderDrawer({
           ))}
         </div>
 
-        <div className="adm-form-row three">
+        {(servicesQ.data || []).length > 0 && (
+            <div className="adm-card" style={{ padding: 10, marginBottom: 8, gridColumn: "1 / -1" }}>
+              <b style={{ fontSize: 13 }}>{t("In-store service add-ons")}</b>
+              <div className="row wrap" style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 6 }}>
+                {(servicesQ.data || []).map((srv) => (
+                  <label key={srv.code} className="row" style={{ display: "flex", gap: 5, fontSize: 12, cursor: "pointer" }}>
+                    <input type="checkbox" checked={serviceCodes.includes(srv.code)} onChange={(e) => setServiceCodes((prev) => (e.target.checked ? [...prev, srv.code] : prev.filter((x) => x !== srv.code)))} />
+                    {t(srv.name[adminLang()] || srv.name.fr || srv.code)} (+{srv.price} DA)
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="adm-form-row three">
           <label>
             {t("Payment method")}<select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
               <option value="cod">{t("Cash on delivery")}</option>
               <option value="cib">CIB</option>
               <option value="edahabia">Edahabia</option>
               <option value="bank_transfer">{t("Bank transfer")}</option>
+              <option value="credit_conso">{t("Bank credit (crédit conso)")}</option>
             </select>
           </label>
           <label>

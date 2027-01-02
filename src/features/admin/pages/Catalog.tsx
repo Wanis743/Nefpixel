@@ -38,6 +38,7 @@ import { formatMoney, formatNumber, localized, slugify } from "../../../lib/form
 import { errorMessage } from "../../../lib/supabase";
 import type { Brand, Category, Localized, PriceTier, Product, ProductStatus, UseCase } from "../../../lib/types";
 import ProductCommerceEditors from "../components/ProductCommerceEditors";
+import PrebuiltUpgradesEditor from "../components/PrebuiltUpgradesEditor";
 import { CatalogBulkBar, CatalogImportModal } from "../components/CatalogBulkTools";
 import { useToast } from "../../../components/Toast";
 import CategoryIcon, { CATEGORY_ICON_KEYS } from "../../../components/CategoryIcon";
@@ -816,6 +817,7 @@ function ProductForm({
   const [gtin, setGtin] = useState(product?.gtin ?? "");
   const [mpn, setMpn] = useState(product?.mpn ?? "");
   const [barcode, setBarcode] = useState(product?.barcode ?? "");
+  const [conditionGrade, setConditionGrade] = useState<Product["conditionGrade"]>(product?.conditionGrade || "new");
   const [variants, setVariants] = useState<VariantDraftInput[]>([]);
   const [tiers, setTiers] = useState<PriceTier[]>([]);
   const [isBundle, setIsBundle] = useState(product?.isBundle ?? false);
@@ -956,6 +958,7 @@ function ProductForm({
       gtin: gtin.trim(),
       mpn: mpn.trim(),
       barcode: barcode.trim(),
+      conditionGrade,
       slug: slug.trim(),
       name: name.trim(),
       brandId,
@@ -1245,6 +1248,15 @@ function ProductForm({
           <span>{t("MPN (Manufacturer part no.)")}</span>
           <input value={mpn} onChange={(e) => setMpn(e.target.value.slice(0, 80))} dir="ltr" placeholder="e.g. 90YV0..." />
         </label>
+              <label className="adm-field">
+          <span>{t("Condition grade")}</span>
+          <select value={conditionGrade} onChange={(e) => setConditionGrade(e.target.value as Product["conditionGrade"])}>
+            <option value="new">{t("Brand new (sealed)")}</option>
+            <option value="open_box">{t("Open box")}</option>
+            <option value="refurbished">{t("Refurbished")}</option>
+            <option value="used">{t("Used (tested)")}</option>
+          </select>
+        </label>
       </div>
       {variants.length > 0 && (
         <p className="adm-hint">{t("Stock is computed from active variants (sum = {sum} units). Editing base stock alone is overridden by variants.", { sum: variants.filter((v) => v.isActive).reduce((s, v) => s + (v.stock || 0), 0) })}</p>
@@ -1263,6 +1275,7 @@ function ProductForm({
         setBundleItems={setBundleItems}
         allProducts={allProducts}
       />
+      <PrebuiltUpgradesEditor productId={product?.id} allProducts={allProducts} />
       {error && (
         <p className="adm-form-error" role="alert">
           {error}

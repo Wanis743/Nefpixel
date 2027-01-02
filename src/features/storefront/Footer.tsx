@@ -188,6 +188,11 @@ export default function Footer() {
             ))}
             <Link to={to("/guides")}>{t("Guides d’achat", "Guides", "الأدلة")}</Link>
             <Link to={to("/contact")}>{t("Contact", "Contact", "اتصل بنا")}</Link>
+            <Link to={to("/reprise")}>{t("Reprise", "Trade-in", "استبدال")}</Link>
+            <Link to={to("/financement")}>{t("Financement", "Financing", "تمويل بنكي")}</Link>
+            <Link to={to("/alerts")}>{t("Mes alertes", "My alerts", "تنبيهاتي")}</Link>
+            <Link to={to("/gallery")}>{t("Montages clients", "Builds gallery", "تجميعات الزبائن")}</Link>
+            <Link to={to("/compare")}>{t("Comparer", "Compare", "مقارنة")}</Link>
             <Link to="/admin" className="row">
               {t("Espace équipe", "Staff access", "فضاء الفريق")} <ArrowRight className="dir" />
             </Link>

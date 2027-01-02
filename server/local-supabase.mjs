@@ -1014,7 +1014,7 @@ export async function startLocalSupabase(options = {}) {
       }
       const decodedObjectName = decodeURIComponent(obj[2]);
       if (!isManagerUploader) {
-        const isReviewUpload = obj[1] === "media" && decodedObjectName.startsWith("reviews/") && (req.method === "POST" || req.method === "PUT");
+        const isReviewUpload = obj[1] === "media" && (decodedObjectName.startsWith("reviews/") || decodedObjectName.startsWith("tradein/")) && (req.method === "POST" || req.method === "PUT");
         if (!isReviewUpload) throw new HttpError(401, "Unauthorized", "Sign in required");
       }
       const full = storagePath(obj[1], obj[2]);
@@ -1056,6 +1056,13 @@ export async function startLocalSupabase(options = {}) {
         }
         if (!data.length) throw new HttpError(400, "EmptyBody", "Empty upload");
         if (data.length > 2 * 1024 * 1024) throw new HttpError(413, "PayloadTooLarge", "Image exceeds the 2 MB limit");
+        if (!isManagerUploader && obj[1] === "media" && decodedObjectName.startsWith("assembly/")) {
+          const ctx = authContext(req, url);
+          if (ctx.role === "authenticated") {
+            const staffOk = await withRole(ctx, async (tx) => (await tx.query("select public.is_staff() as ok")).rows[0]?.ok === true);
+            if (staffOk) isManagerUploader = true;
+          }
+        }
         if (!isManagerUploader) {
           const ticketOk = await withRole({ role: "anon", sub: null, email: null, ip: clientIp(req) }, (tx) =>
             tx.query("select public.consume_upload_ticket($1, $2) as ok", ["media", decodedObjectName]).then((r) => r.rows[0]?.ok === true),

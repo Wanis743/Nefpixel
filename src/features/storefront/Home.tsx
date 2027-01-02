@@ -17,6 +17,7 @@ import { EMPTY_BROWSE, useStorefront } from "./StorefrontContext";
 import { MiniProduct, Price, ProductCard } from "./parts";
 import { safeImageUrl } from "../../lib/security";
 import { localized } from "../../lib/format";
+import { CustomerBuildsStrip } from "./GalleryPage";
 import { computeSpecFacets, formatSpecValueLabel, type SpecFacetKey, type SpecFilters } from "../../lib/specFacets";
 
 import { Link } from "react-router-dom";
@@ -654,6 +655,7 @@ export default function Home() {
       </section>
       )}
     
+      <CustomerBuildsStrip />
       <section className="soft" style={{ marginTop: 24, padding: 16, borderRadius: 14 }} aria-label={t("Explorer le catalogue", "Browse the catalog", "تصفح الكتالوج")}>
         <b style={{ display: "block", marginBottom: 8, fontSize: 13 }}>{t("Toutes les catégories", "All categories", "كل الفئات")}</b>
         <div className="row wrap" style={{ gap: 6, marginBottom: 14 }}>

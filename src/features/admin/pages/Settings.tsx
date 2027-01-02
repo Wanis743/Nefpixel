@@ -13,6 +13,7 @@ import { completeLocalized, LocaleFields } from "../LocaleFields";
 import { adminLocale, t } from "../i18n";
 import Landing from "./Landing";
 import { MarketingSettingsPanel, SystemHealthPanel } from "../components/SettingsExtraTabs";
+import ServiceCatalogSettingsCard from "../components/ServiceCatalogSettingsCard";
 
 type SettingsTab = "landing" | "store" | "legal" | "delivery" | "marketing" | "system";
 
@@ -130,6 +131,8 @@ function StoreSettingsForm({
   const [timbreRatePercent, setTimbreRatePercent] = useState(String(settings.timbreRatePercent ?? 0));
   const [timbreFixedAmount, setTimbreFixedAmount] = useState(String(settings.timbreFixedAmount ?? 0));
   const [timbreMaxAmount, setTimbreMaxAmount] = useState(String(settings.timbreMaxAmount ?? 0));
+  const [financeMarginPercent, setFinanceMarginPercent] = useState(String(settings.financeMarginPercent ?? 8.5));
+  const [financeInsurancePercent, setFinanceInsurancePercent] = useState(String(settings.financeInsurancePercent ?? 0.5));
   const [taxRatePercent, setTaxRatePercent] = useState(String(settings.taxRatePercent || 19));
   const [quoteValidityHours, setQuoteValidityHours] = useState(String(settings.quoteValidityHours || 48));
   const [nisNumber, setNisNumber] = useState(settings.nisNumber || "");
@@ -218,6 +221,8 @@ function StoreSettingsForm({
       timbreRatePercent: Number(timbreRatePercent || 0),
       timbreFixedAmount: Number(timbreFixedAmount || 0),
       timbreMaxAmount: Number(timbreMaxAmount || 0),
+      financeMarginPercent: Number(financeMarginPercent || 0),
+      financeInsurancePercent: Number(financeInsurancePercent || 0),
       taxRatePercent: Math.min(100, Math.max(0, Number(taxRatePercent) || 0)),
       quoteValidityHours: Math.max(1, Math.min(720, Math.round(Number(quoteValidityHours) || 48))),
       nisNumber: nisNumber.trim(),
@@ -410,6 +415,14 @@ function StoreSettingsForm({
                 </div>
                 <small className="adm-hint">{t("Set your exact statutory threshold/rate with your accountant; duty is rounded to whole dinars and snapshotted on the order.")}</small>
               </div>
+              <div className="adm-card" style={{ padding: 12, marginTop: 8, display: "grid", gap: 8 }}>
+                <b>{t("Credit conso default simulation rates (indicative)")}</b>
+                <div className="adm-form-row" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <label>{t("Annual margin rate (%)")}<input type="number" step="0.1" min="0" value={financeMarginPercent} onChange={(e) => setFinanceMarginPercent(e.target.value)} /></label>
+                  <label>{t("Annual insurance rate (%)")}<input type="number" step="0.1" min="0" value={financeInsurancePercent} onChange={(e) => setFinanceInsurancePercent(e.target.value)} /></label>
+                </div>
+              </div>
+              <ServiceCatalogSettingsCard />
             </div>
           </section>
         </>

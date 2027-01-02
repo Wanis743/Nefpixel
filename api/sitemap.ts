@@ -44,6 +44,9 @@ export async function GET(_request: Request): Promise<Response> {
     { basePath: "/guides", changefreq: "weekly", priority: "0.7" },
     { basePath: "/contact", changefreq: "monthly", priority: "0.5" },
     { basePath: "/track", changefreq: "monthly", priority: "0.3" },
+    { basePath: "/reprise", changefreq: "monthly", priority: "0.5" },
+    { basePath: "/financement", changefreq: "monthly", priority: "0.5" },
+    { basePath: "/gallery", changefreq: "weekly", priority: "0.5" },
   ];
 
   try {

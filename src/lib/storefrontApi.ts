@@ -18,6 +18,8 @@ import type {
   BundleComponentInfo,
   PriceTier,
   ProductVariant,
+  ServiceItem,
+  PrebuiltUpgradeOption,
   PublicQuestionItem,
   SerialWarrantyResult,
   StorefrontCapabilities,
@@ -51,6 +53,7 @@ export interface StorefrontData {
   bestsellerIds: string[];
   legalPages: LegalPageLink[];
   guides: BuyingGuide[];
+  serviceCatalog: ServiceItem[];
   capabilities: StorefrontCapabilities;
 }
 
@@ -101,6 +104,10 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     bundleRowsOpt,
     productExtrasOpt,
     reviewImagesOpt,
+    serviceCatalogOpt,
+    upgradeRowsOpt,
+    reviewExtraFlagsOpt,
+    productCondOpt,
   ] = await Promise.all([
     sb.from("store_settings").select("*").eq("id", 1).limit(1),
     sb.from("categories").select("*").eq("is_active", true).order("sort_order", { ascending: true }),
@@ -152,6 +159,34 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     optionalRows(() =>
       fetchAllRows<Record<string, unknown>>("product_reviews", (q) =>
         q.select("id,images").eq("status", "approved"),
+        1000,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("service_catalog", (q) =>
+        q.select("code,name,price,is_active,sort_order").eq("is_active", true).order("sort_order", { ascending: true }),
+        100,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("product_upgrade_options", (q) =>
+        q.select("id,product_id,slot_label,label,component_product_id,price_delta,is_default,sort_order,is_active").eq("is_active", true).order("sort_order", { ascending: true }),
+        1000,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("product_reviews", (q) =>
+        q.select("id,helpful_count,featured_in_gallery").eq("status", "approved"),
+        1000,
+        sb,
+      ),
+    ),
+    optionalRows(() =>
+      fetchAllRows<Record<string, unknown>>("products", (q) =>
+        q.select("id,condition_grade").eq("status", "active"),
         1000,
         sb,
       ),
@@ -242,6 +277,28 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     p.bundleItems = bItems;
   }
 
+  const condById = new Map<string, string>();
+  for (const r of productCondOpt || []) condById.set(String(r.id), String(r.condition_grade || 'new'));
+  const upgradeRowsByProduct = new Map<string, PrebuiltUpgradeOption[]>();
+  for (const r of upgradeRowsOpt || []) {
+    const pid = String(r.product_id);
+    const item: PrebuiltUpgradeOption = {
+      id: String(r.id), productId: pid, slotLabel: String(r.slot_label || ''), label: String(r.label || ''),
+      componentProductId: r.component_product_id ? String(r.component_product_id) : null,
+      priceDelta: Number(r.price_delta) || 0, isDefault: Boolean(r.is_default), sortOrder: Number(r.sort_order) || 0,
+      isActive: r.is_active !== false,
+      componentSku: r.component_product_id ? productById.get(String(r.component_product_id))?.sku : undefined,
+    };
+    const arr = upgradeRowsByProduct.get(pid) || [];
+    arr.push(item);
+    upgradeRowsByProduct.set(pid, arr);
+  }
+  for (const p of products) {
+    p.conditionGrade = (condById.get(p.id) as Product['conditionGrade']) || p.conditionGrade || 'new';
+    p.prebuiltUpgrades = (upgradeRowsByProduct.get(p.id) || []).sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+
+
   const reviewImageMap = new Map<string, string[]>();
   for (const r of reviewImagesOpt || []) {
     if (Array.isArray(r.images)) reviewImageMap.set(String(r.id), r.images.map(String).filter(Boolean).slice(0, 4));
@@ -250,16 +307,30 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
   const productIds = new Set(products.map((p) => p.id));
   const slides = unwrap(slidesRes).map(mapHeroSlide).filter((s) => productIds.has(s.productId));
   const wilayas = unwrap(wilayasRes).map(mapWilaya);
+  const reviewFlagMap = new Map<string, { helpfulCount: number; featuredInGallery: boolean }>();
+  for (const r of reviewExtraFlagsOpt || []) {
+    reviewFlagMap.set(String(r.id), { helpfulCount: Number(r.helpful_count) || 0, featuredInGallery: Boolean(r.featured_in_gallery) });
+  }
   const mappedReviews = reviews
     .map(mapReview)
-    .map((r) => ({ ...r, images: reviewImageMap.get(r.id) || [] }));
+    .map((r) => ({ ...r, images: reviewImageMap.get(r.id) || [], helpfulCount: reviewFlagMap.get(r.id)?.helpfulCount ?? r.helpfulCount ?? 0, featuredInGallery: reviewFlagMap.get(r.id)?.featuredInGallery ?? false }));
 
   const capabilities: StorefrontCapabilities = {
     extendedCatalog: Boolean(variantRowsOpt && productExtrasOpt),
     photoReviews: Boolean(reviewImagesOpt),
     timbre: settingsRow.timbre_enabled !== undefined,
     newsletterCampaigns: Boolean(variantRowsOpt),
+    services: Boolean(serviceCatalogOpt && serviceCatalogOpt.length > 0),
+    prebuiltUpgrades: Boolean(upgradeRowsOpt),
   };
+  const serviceCatalog: ServiceItem[] = (serviceCatalogOpt || []).map((r) => {
+    const nm = (r.name && typeof r.name === 'object' ? r.name : {}) as Record<string, unknown>;
+    return {
+      code: String(r.code || ''),
+      name: { fr: String(nm.fr || ''), en: String(nm.en || ''), ar: String(nm.ar || '') },
+      price: Number(r.price) || 0, isActive: r.is_active !== false, sortOrder: Number(r.sort_order) || 0,
+    };
+  });
 
   return {
     settings: mapSettings(settingsRow),
@@ -273,6 +344,7 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     bestsellerIds: Array.isArray(bestsellerRes.data) ? (bestsellerRes.data as string[]) : [],
     legalPages: unwrap(legalPagesRes).map(mapLegalPageLink),
     guides: unwrap(guidesRes).map(mapBuyingGuide),
+    serviceCatalog,
     capabilities,
   };
 }
@@ -327,8 +399,12 @@ export interface PlaceOrderInput {
     city_id?: number | null;
     address: string;
   };
-  delivery: { method: "home" | "relay" | "pickup" };
-  items: { product_id: string; quantity: number; variant_id?: string | null }[];
+  delivery: {
+    method: 'home' | 'relay' | 'pickup';
+    landmark?: string; time_slot?: string; cash_tendered?: number | null; parcel_count?: number; fragile?: boolean;
+  };
+  items: { product_id: string; quantity: number; variant_id?: string | null; upgrade_option_ids?: string[] }[];
+  services?: string[];
   promo_code?: string | null;
   payment_method: PaymentMethod;
   notes?: string;
@@ -347,8 +423,18 @@ export async function placeOrder(
     product_id: i.product_id,
     quantity: i.quantity,
     ...(i.variant_id ? { variant_id: i.variant_id } : {}),
+    ...(i.upgrade_option_ids && i.upgrade_option_ids.length ? { upgrade_option_ids: i.upgrade_option_ids.slice(0, 10) } : {}),
   }));
-  const cleanPayload: Record<string, unknown> = { ...payload, items: cleanItems };
+  const d = payload.delivery;
+  const cleanDelivery: Record<string, unknown> = { method: d.method };
+  if (d.landmark && d.landmark.trim()) cleanDelivery.landmark = d.landmark.trim().slice(0, 160);
+  if (d.time_slot) cleanDelivery.time_slot = d.time_slot;
+  if (typeof d.cash_tendered === 'number' && d.cash_tendered > 0) cleanDelivery.cash_tendered = d.cash_tendered;
+  if (d.parcel_count && d.parcel_count > 1) cleanDelivery.parcel_count = d.parcel_count;
+  if (d.fragile) cleanDelivery.fragile = true;
+  const cleanPayload: Record<string, unknown> = { ...payload, delivery: cleanDelivery, items: cleanItems };
+  if (payload.services && payload.services.length) cleanPayload.services = payload.services.slice(0, 10);
+  else delete cleanPayload.services;
   if (!opts?.allowTrackingFields) {
     delete cleanPayload.fbp;
     delete cleanPayload.fbc;
@@ -364,6 +450,7 @@ export async function placeOrder(
     discountTotal: Number(r.discount_total),
     deliveryFee: Number(r.delivery_fee),
     timbreAmount: Number(r.timbre_amount ?? 0),
+    servicesTotal: Number(r.services_total ?? 0),
     total: Number(r.total),
     status: r.status as PlaceOrderResult["status"],
     paymentMethod: r.payment_method as PaymentMethod,

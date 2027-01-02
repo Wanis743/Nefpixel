@@ -16,6 +16,11 @@ import ContactPage from "./features/storefront/ContactPage";
 import UnsubscribePage from "./features/storefront/UnsubscribePage";
 import CatalogLandingPage from "./features/storefront/CatalogLandingPage";
 import NewsletterConfirmPage from "./features/storefront/NewsletterConfirmPage";
+import TradeInPage from "./features/storefront/TradeInPage";
+import FinancePage from "./features/storefront/FinancePage";
+import AlertsPage from "./features/storefront/AlertsPage";
+import ComparePage from "./features/storefront/ComparePage";
+import GalleryPage from "./features/storefront/GalleryPage";
 import StorefrontShell from "./features/storefront/StorefrontShell";
 import { useSmoothScroll } from "./lib/smoothScroll";
 import { trackMetaEvent } from "./lib/metaPixel";
@@ -49,6 +54,7 @@ const Finance = lazy(() => import("./features/admin/pages/Finance"));
 const Landing = lazy(() => import("./features/admin/pages/Landing"));
 const Staff = lazy(() => import("./features/admin/pages/Staff"));
 const Pos = lazy(() => import("./features/admin/pages/Pos"));
+const TradeIns = lazy(() => import("./features/admin/pages/TradeIns"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -121,6 +127,7 @@ export default function App() {
                   />
                   <Route path="orders" element={<Orders />} />
                   <Route path="pos" element={<Pos />} />
+                  <Route path="trade-ins" element={<TradeIns />} />
                   <Route path="customers" element={<Customers />} />
                   <Route
                     path="catalog"
@@ -245,6 +252,11 @@ function renderStorefrontRoutes(): ReactNode {
       <Route key={`${prefix || "en"}-contact`} path={sub("/contact")} element={<StorefrontShell><ContactPage /></StorefrontShell>} />,
       <Route key={`${prefix || "en"}-unsub`} path={sub("/unsubscribe")} element={<StorefrontShell><UnsubscribePage /></StorefrontShell>} />,
       <Route key={`${prefix || "en"}-nlconf`} path={sub("/newsletter-confirm")} element={<StorefrontShell><NewsletterConfirmPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-reprise`} path={sub("/reprise")} element={<StorefrontShell><TradeInPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-financement`} path={sub("/financement")} element={<StorefrontShell><FinancePage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-alerts`} path={sub("/alerts")} element={<StorefrontShell><AlertsPage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-compare`} path={sub("/compare")} element={<StorefrontShell><ComparePage /></StorefrontShell>} />,
+      <Route key={`${prefix || "en"}-gallery`} path={sub("/gallery")} element={<StorefrontShell><GalleryPage /></StorefrontShell>} />,
     );
   });
   return out;

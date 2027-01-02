@@ -23,6 +23,7 @@ import type { City, Wilaya } from "../../../lib/types";
 import { useToast } from "../../../components/Toast";
 import { Badge, ConfirmDialog, Drawer, EmptyState, ErrorBlock, KpiCard, LoadingBlock, PageHeader, Pagination } from "../ui";
 import { adminLang, t } from "../i18n";
+import DeliveryDispatchPanel from "../components/DeliveryDispatchPanel";
 
 const PAGE_SIZE = 12;
 
@@ -63,6 +64,7 @@ export default function Delivery() {
     : 0;
 
   const header = (
+    <>
     <PageHeader
       title={t("Delivery")}
       subtitle={t("Wilayas, municipalities, fees and delivery estimates. Checkout reads these rules live.")}
@@ -71,6 +73,8 @@ export default function Delivery() {
           <Plus /> {t("Add wilaya")}</button>
       }
     />
+      <DeliveryDispatchPanel />
+    </>
   );
 
   if (wilayasQuery.isLoading || citiesQuery.isLoading) {

@@ -15,8 +15,9 @@ import { configureMarketing, trackMetaEvent } from "../../lib/metaPixel";
 import { fetchQuestionsByIds, fetchStorefrontData, logSearchQuery, validatePromotion, type StorefrontData } from "../../lib/storefrontApi";
 import { localized } from "../../lib/format";
 import { errorMessage } from "../../lib/supabase";
-import type { Brand, BuyingGuide, Category, City, HeroSlide, Lang, LegalPageLink, Product, ProductVariant, PromoValidation, Review, StorefrontCapabilities, StoreSettings, Wilaya } from "../../lib/types";
-import { cartCapFor, cartLineKey, effectiveStock, parseCartLineKey, unitPriceFor } from "../../lib/pricing";
+import type { Brand, BuyingGuide, Category, City, HeroSlide, Lang, LegalPageLink, Product, ProductVariant, PromoValidation, Review, StorefrontCapabilities, StoreSettings, Wilaya, ServiceItem } from "../../lib/types";
+import { cartCapFor, cartLineKey, effectiveStock, unitPriceFor } from "../../lib/pricing";
+import { joinCartLineKey, splitCartLineKey } from "../../lib/prebuilt";
 import { rankProductsBySearch } from "../../lib/search";
 import { matchesSpecFilters, type SpecFilters } from "../../lib/specFacets";
 import { localizePath, stripLangPrefix } from "../../lib/localeUrl";
@@ -155,6 +156,12 @@ export interface StorefrontContextValue {
   catName: (category: Category) => string;
   brandName: (brandId: string) => string;
   productReviews: (productId: string) => Review[];
+  allReviews: Review[];
+  servicesCatalog: ServiceItem[];
+  selectedServiceCodes: string[];
+  toggleServiceCode: (code: string) => void;
+  servicesTotal: number;
+  addPrebuiltToCart: (productId: string, variantId: string | null, upgradeIds: string[], quantity?: number, openCart?: boolean) => void;
   productRating: (productId: string) => RatingSummary;
   categoryCount: (categoryId: string) => number;
   brandCount: (brandId: string) => number;
@@ -183,7 +190,7 @@ export interface StorefrontContextValue {
   catalogRef: React.RefObject<HTMLElement | null>;
 
   cart: Record<string, number>;
-  bag: { product: Product; quantity: number; key: string; variant: ProductVariant | null; unitPrice: number }[];
+  bag: { product: Product; quantity: number; key: string; variant: ProductVariant | null; unitPrice: number; upgradeIds: string[]; upgradeLabels: string }[];
   cartCount: number;
   cartSubtotal: number;
   addToCart: (ids: string[], openCart?: boolean, variantId?: string | null) => void;
@@ -374,6 +381,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const backPanel = useCallback(() => setPanel(fromPanel || ""), [fromPanel]);
 
   const [cartRaw, setCartRaw] = useLocalState<Record<string, number>>("np-cart", {});
+  const [selectedServiceCodesRaw, setSelectedServiceCodes] = useLocalState<string[]>("np-services", []);
   const [wishRaw, setWishRaw] = useLocalState<string[]>("np-wishlist", []);
   const [compareRaw, setCompareRaw] = useLocalState<string[]>("np-compare", []);
   const [addressRaw, setAddressRaw] = useLocalState<AddressState>("np-address", {
@@ -392,14 +400,15 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     setCartRaw((prev) => {
       const next: Record<string, number> = {};
       for (const [rawKey, rawQty] of Object.entries(prev || {})) {
-        const { productId, variantId } = parseCartLineKey(rawKey);
-        const product = productById.get(productId);
+        const parts = splitCartLineKey(rawKey);
+        const product = productById.get(parts.productId);
         if (!product) continue;
-        let variant = variantId ? product.variants.find((v) => v.id === variantId && v.isActive) || null : null;
+        let variant = parts.variantId ? product.variants.find((v) => v.id === parts.variantId && v.isActive) || null : null;
         if (!variant && product.variants.length > 0) {
           variant = product.variants.find((v) => v.isActive && v.stock > 0) || product.variants.find((v) => v.isActive) || null;
         }
-        const key = cartLineKey(product.id, variant?.id || null);
+        const cleanUpg = parts.upgradeIds.filter((uid) => product.prebuiltUpgrades.some((u) => u.id === uid && u.isActive));
+        const key = joinCartLineKey(product.id, variant?.id || null, cleanUpg);
         const cap = cartCapFor(product, variant, productById);
         if (cap <= 0) continue;
         const clamped = Math.max(1, Math.min(Number(rawQty) || 1, cap));
@@ -407,8 +416,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       }
       const prevKeys = Object.keys(prev || {});
       const nextKeys = Object.keys(next);
-      const changed =
-        prevKeys.length !== nextKeys.length || nextKeys.some((k) => prev[k] !== next[k]);
+      const changed = prevKeys.length !== nextKeys.length || nextKeys.some((k) => prev[k] !== next[k]);
       return changed ? next : prev;
     });
     setWishRaw((prev) => {
@@ -429,11 +437,12 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const cart = useMemo(() => {
     const clean: Record<string, number> = {};
     for (const [key, qty] of Object.entries(cartRaw || {})) {
-      const { productId, variantId } = parseCartLineKey(key);
-      const p = productById.get(productId);
+      const parts = splitCartLineKey(key);
+      const p = productById.get(parts.productId);
       if (!p || Number(qty) <= 0) continue;
-      if (variantId && !p.variants.some((v) => v.id === variantId && v.isActive)) continue;
-      clean[cartLineKey(p.id, variantId && p.variants.length ? variantId : null)] = Number(qty);
+      if (parts.variantId && !p.variants.some((v) => v.id === parts.variantId && v.isActive)) continue;
+      const cleanUpg = parts.upgradeIds.filter((uid) => p.prebuiltUpgrades.some((u) => u.id === uid && u.isActive));
+      clean[joinCartLineKey(p.id, parts.variantId && p.variants.length ? parts.variantId : null, cleanUpg)] = Number(qty);
     }
     return clean;
   }, [cartRaw, productById]);
@@ -451,15 +460,37 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     () =>
       Object.entries(cart)
         .map(([key, quantity]) => {
-          const { productId, variantId } = parseCartLineKey(key);
-          const product = productById.get(productId)!;
-          const variant = variantId ? product.variants.find((v) => v.id === variantId) || null : null;
-          const unitPrice = unitPriceFor(product, variant, quantity);
-          return { product, quantity, key, variant, unitPrice };
+          const parts = splitCartLineKey(key);
+          const product = productById.get(parts.productId)!;
+          const variant = parts.variantId ? product.variants.find((v) => v.id === parts.variantId) || null : null;
+          const upgrades = parts.upgradeIds
+            .map((uid) => product.prebuiltUpgrades.find((u) => u.id === uid))
+            .filter((u): u is NonNullable<typeof u> => Boolean(u && u.isActive));
+          const upgradeDelta = upgrades.reduce((sum, u) => sum + u.priceDelta, 0);
+          const unitPrice = unitPriceFor(product, variant, quantity) + upgradeDelta;
+          const upgradeIds = upgrades.map((u) => u.id);
+          const upgradeLabels = upgrades.map((u) => u.slotLabel + ': ' + u.label).join(' · ');
+          return { product, quantity, key, variant, unitPrice, upgradeIds, upgradeLabels };
         })
         .filter((entry) => Boolean(entry.product)),
     [cart, productById],
   );
+  const allReviews = useMemo(() => data?.reviews ?? [], [data]);
+  const servicesCatalog = useMemo(() => data?.serviceCatalog ?? [], [data]);
+  const activeServiceCodes = useMemo(
+    () => (Array.isArray(selectedServiceCodesRaw) ? selectedServiceCodesRaw : []).filter((code) => servicesCatalog.some((s) => s.code === code && s.isActive)),
+    [selectedServiceCodesRaw, servicesCatalog],
+  );
+  const servicesTotal = useMemo(
+    () => activeServiceCodes.reduce((sum, code) => sum + (servicesCatalog.find((s) => s.code === code)?.price || 0), 0),
+    [activeServiceCodes, servicesCatalog],
+  );
+  const toggleServiceCode = useCallback((code: string) => {
+    setSelectedServiceCodes((prev) => {
+      const arr = Array.isArray(prev) ? prev : [];
+      return arr.includes(code) ? arr.filter((x) => x !== code) : [...arr, code];
+    });
+  }, [setSelectedServiceCodes]);
   const cartCount = useMemo(() => bag.reduce((sum, entry) => sum + entry.quantity, 0), [bag]);
   const cartSubtotal = useMemo(() => bag.reduce((sum, entry) => sum + entry.unitPrice * entry.quantity, 0), [bag]);
 
@@ -518,7 +549,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
   const [promoLoading, setPromoLoading] = useState(false);
   const bagKey = useMemo(() => bag.map((b) => `${b.key}:${b.quantity}:${b.unitPrice}`).join("|"), [bag]);
   const promoItems = useMemo(
-    () => bag.map((b) => ({ product_id: b.product.id, quantity: b.quantity, ...(b.variant ? { variant_id: b.variant.id } : {}) })),
+    () => bag.map((b) => ({ product_id: b.product.id, quantity: b.quantity, ...(b.variant ? { variant_id: b.variant.id } : {}), ...(b.upgradeIds.length ? { upgrade_option_ids: b.upgradeIds } : {}) })),
     [bag],
   );
 
@@ -578,7 +609,7 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     setPromo(null);
   }, []);
   const discountTotal = promo?.valid ? Number(promo.discount_total ?? 0) : 0;
-  const orderTotal = Math.max(0, cartSubtotal - discountTotal) + deliveryFee;
+  const orderTotal = Math.max(0, cartSubtotal - discountTotal) + deliveryFee + servicesTotal;
 
   // Cart operations (variant-aware line keys).
   const addToCart = useCallback(
@@ -657,6 +688,29 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     [cart, productById, setCartRaw, t, toast],
   );
 
+  const addPrebuiltToCart = useCallback(
+    (productId: string, variantId: string | null, upgradeIds: string[], quantity = 1, openCart = false) => {
+      const product = productById.get(productId);
+      if (!product) return;
+      const variant = variantId ? product.variants.find((v) => v.id === variantId && v.isActive) || null : null;
+      const validUpg = upgradeIds.filter((uid) => product.prebuiltUpgrades.some((u) => u.id === uid && u.isActive));
+      const key = joinCartLineKey(productId, variant?.id || null, validUpg);
+      const cap = cartCapFor(product, variant, productById);
+      const current = Number(cart[key]) || 0;
+      if (cap <= 0 || current >= cap) {
+        toast.push(t('Stock maximum atteint pour cet article.', 'Stock limit reached for this item.', 'تم بلوغ الحد الأقصى للمخزون.'), 'error');
+        return;
+      }
+      const addQty = Math.max(1, Math.floor(quantity || 1));
+      setCartRaw({ ...cart, [key]: Math.min(cap, current + addQty) });
+      const delta = product.prebuiltUpgrades.filter((u) => validUpg.includes(u.id)).reduce((s, u) => s + u.priceDelta, 0);
+      trackMetaEvent('AddToCart', { content_ids: [productId], content_type: 'product', value: (product.price + delta) * addQty, currency: 'DZD' });
+      toast.push(t('Ajouté au panier.', 'Added to your bag.', 'تمت الإضافة إلى السلة.'));
+      if (openCart) setPanel('cart');
+    },
+    [cart, productById, setCartRaw, t, toast],
+  );
+
   const loadCartItems = useCallback(
     (items: { id: string; quantity: number; variantId?: string | null }[], openCart = true) => {
       const next: Record<string, number> = { ...cart };
@@ -706,10 +760,10 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
 
   const updateQuantity = useCallback(
     (id: string, qty: number) => {
-      const { productId, variantId } = parseCartLineKey(id);
-      const product = productById.get(productId);
-      const variant = variantId && product ? product.variants.find((v) => v.id === variantId) || null : null;
-      const key = product ? cartLineKey(product.id, variant && product.variants.length ? variant.id : null) : id;
+      const parts = splitCartLineKey(id);
+      const product = productById.get(parts.productId);
+      const variant = parts.variantId && product ? product.variants.find((v) => v.id === parts.variantId) || null : null;
+      const key = id;
       const cap = product ? cartCapFor(product, variant, productById) : 0;
       setCartRaw((prev) => {
         const next = { ...(prev || {}) };
@@ -1016,6 +1070,12 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
       catName,
       brandName,
       productReviews,
+      allReviews,
+      servicesCatalog,
+      selectedServiceCodes: activeServiceCodes,
+      toggleServiceCode,
+      servicesTotal,
+      addPrebuiltToCart,
       productRating,
       categoryCount,
       brandCount,
@@ -1119,9 +1179,14 @@ export function StorefrontProvider({ children }: { children: ReactNode }) {
     cartSubtotal,
     addToCart,
     addVariantToCart,
+    addPrebuiltToCart,
     loadCartItems,
     updateQuantity,
     clearCart,
+    activeServiceCodes,
+    servicesCatalog,
+    servicesTotal,
+    toggleServiceCode,
     wish,
     toggleWish,
     compare,
