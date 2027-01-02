@@ -49,7 +49,7 @@ export interface AddressState {
 }
 
 const DEFAULT_CAPABILITIES: StorefrontCapabilities = {
-  extendedCatalog: false,
+  marketingCookies: false,
   photoReviews: false,
   timbre: false,
   newsletterCampaigns: false,

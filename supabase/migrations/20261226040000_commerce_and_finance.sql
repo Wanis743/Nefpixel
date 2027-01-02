@@ -1,4 +1,4 @@
--- Batch 4: guides URLs/slugs, Q&A, Click & Collect pickup + contact info, pre-orders ("sur commande"),
+-- Buying guide slugs, Q&A, Click & Collect pickup + contact info, pre-orders ("sur commande"),
 -- price-drop alerts, saved-cart recovery, fiscal invoices + quotes + receipts with TVA/RC/NIF,
 -- per-customer promo limits & first-order codes, operating expenses & P&L, courier COD remittances,
 -- and public newsletter unsubscribe. Fully additive & PGlite-compatible.

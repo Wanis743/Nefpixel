@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getStockVelocityForecast } from "../../../lib/adminExtrasApi";
+import { getStockVelocityForecast } from "../../../lib/operationsApi";
 import { useAdminAuth } from "../AdminAuth";
 import { Badge, LoadingBlock } from "../ui";
 import { t } from "../i18n";

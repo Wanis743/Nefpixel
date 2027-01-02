@@ -40,7 +40,7 @@ import { adminDir, adminLang, t } from "../i18n";
 
 import { openOrderDocumentPrint } from "../../../lib/orderDoc";
 import OrderRefundsPanel from "../components/OrderRefundsPanel";
-import OrderExtrasPanel from "../components/OrderExtrasPanel";
+import OrderFulfillmentPanel from "../components/OrderFulfillmentPanel";
 import ReservationButton from "../components/ReservationButton";
 const STATUSES: OrderStatus[] = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled", "returned"];
 const PAGE_SIZE = 10;
@@ -838,7 +838,7 @@ function OrderDetail({
         </small>
       </section>
 
-      <OrderExtrasPanel order={order} />
+      <OrderFulfillmentPanel order={order} />
       <OrderRefundsPanel order={order} items={items} />
 
       <section className="adm-panel">

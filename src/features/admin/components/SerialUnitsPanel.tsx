@@ -17,7 +17,7 @@ const STATUS_TONE: Record<string, "green" | "neutral" | "amber" | "red" | "gray"
   scrapped: "red",
 };
 
-export default function InventorySerialsPanel({ products }: { products: Product[] }) {
+export default function SerialUnitsPanel({ products }: { products: Product[] }) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");

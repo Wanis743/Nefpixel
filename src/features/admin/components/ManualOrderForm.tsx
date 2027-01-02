@@ -15,7 +15,7 @@ import type { Product } from "../../../lib/types";
 import { useToast } from "../../../components/Toast";
 import { Drawer } from "../ui";
 import { adminLang, t } from "../i18n";
-import { listServiceCatalogAdmin } from "../../../lib/adminExtrasApi";
+import { listServiceCatalogAdmin } from "../../../lib/operationsApi";
 
 export function ManualOrderDrawer({
   open,

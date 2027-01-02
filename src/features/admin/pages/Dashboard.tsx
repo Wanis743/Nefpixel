@@ -1,5 +1,5 @@
 import { useState } from "react";
-import DashboardExtraPanels from "../components/DashboardExtraPanels";
+import DeliveryInsightsPanel from "../components/DeliveryInsightsPanel";
 import StockVelocityCard from "../components/StockVelocityCard";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -498,7 +498,7 @@ export default function Dashboard() {
           </article>
         </div>
       </section>
-      <DashboardExtraPanels />
+      <DeliveryInsightsPanel />
       <StockVelocityCard />
     </>
   );

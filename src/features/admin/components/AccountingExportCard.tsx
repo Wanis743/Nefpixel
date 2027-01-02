@@ -23,7 +23,7 @@ function downloadCsv(name: string, header: string[], rows: unknown[][]) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export default function FinanceExportCard() {
+export default function AccountingExportCard() {
   const toast = useToast();
   const now = new Date();
   const [from, setFrom] = useState(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10));

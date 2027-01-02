@@ -4,7 +4,7 @@ import type { VariantDraftInput } from "../../../lib/adminApi";
 import { t } from "../i18n";
 import { Badge } from "../ui";
 
-export default function ProductCommerceEditors({
+export default function ProductPricingAndBundles({
   productId,
   baseSku,
   basePrice,

@@ -1,4 +1,4 @@
-// Extra catalog entries: many real, market-relevant products for every brand.
+// Brand range catalog: market-relevant products across every core brand and category.
 // Consumed by scripts/generate-seed.mjs.
 //
 // Entry format: [brand, name, category, price, compareAtPrice, specs, stock?]
@@ -115,7 +115,7 @@ export const categoryUses = {
   16: [0, 1, 2],
 };
 
-export const catalogExtra = [
+export const brandRangeCatalog = [
   // ---------------------------------------------------------------- NEFPIXEL
   ["NEFPIXEL", "Titan RTX", 0, 549900, 599900, "Ryzen 9 7950X3D|RTX 5090|64 GB DDR5|SSD NVMe 4 TB|1000 W", 5],
   ["NEFPIXEL", "Storm White", 0, 279900, 309900, "Core i5-14600KF|RTX 4070 SUPER|32 GB DDR5|SSD NVMe 1 TB|750 W", 8],

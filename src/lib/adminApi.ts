@@ -433,7 +433,7 @@ export async function saveProduct(input: ProductInput, id?: string): Promise<Pro
     ? await sb.from("products").update(payload).eq("id", id).select("*")
     : await sb.from("products").insert({ ...payload, stock: input.stock }).select("*");
   if (res.error && /column|schema cache|PGRST204|42703/i.test(res.error.message) && ("gtin" in payload || "mpn" in payload || "barcode" in payload || "condition_grade" in payload)) {
-    // Pre-migration database (before catalog_variants_bundles_tiers applied): retry without new identifier columns.
+    // Older database without identifier columns: retry without them.
     const fallback = { ...payload } as Record<string, unknown>;
     delete fallback.gtin;
     delete fallback.mpn;
@@ -1234,7 +1234,7 @@ export async function fetchRecentOrderTick(): Promise<{ id: string; orderNumber:
 }
 
 // ---------------------------------------------------------------------------
-// Batch 4: Q&A moderation, price alerts, saved carts, fiscal docs, finance & COD remittances
+// Q&A moderation, price alerts, saved carts, fiscal docs, finance & COD remittances
 // ---------------------------------------------------------------------------
 export interface AdminQuestionRow {
   id: string;
@@ -1453,7 +1453,7 @@ export async function cancelRemittanceBatch(id: string): Promise<void> {
 }
 
 /* ============================================================================
- * Platform rollout additions — variants, tiers, bundles, bulk ops, serials,
+ * Variants, tiers, bundles, bulk operations, serials,
  * POS shifts, purchase orders, credit notes, analytics, newsletter campaigns,
  * marketing/CAPI, system health.
  * ==========================================================================*/

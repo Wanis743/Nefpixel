@@ -1,4 +1,4 @@
--- NEFPIXEL platform rollout (1/4): product variants, quantity-break price tiers, product bundles,
+-- Product variants, quantity-break price tiers, product bundles,
 -- GTIN/MPN/barcode identifiers, and a single unified order pricing + stock engine shared by
 -- storefront checkout, staff manual/POS orders, status cancellations, guest self-cancel and auto-expiry.
 --

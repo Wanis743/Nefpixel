@@ -1,4 +1,4 @@
--- NEFPIXEL platform rollout (3/4): photo reviews with one-time Storage upload tickets,
+-- Photo reviews with one-time Storage upload tickets,
 -- on-site Q&A answer notifications (no email/SMS), newsletter campaigns + double opt-in +
 -- Resend integration with log-mode outbox, marketing tracking config + Meta Conversions API
 -- server webhook (deduplicated), client error logs, and service-role backup export helpers.
@@ -490,7 +490,7 @@ begin
     $sql$;
   end if;
 exception when others then
-  -- Never block schema rollout if storage schema is locked down differently; review RPC still validates URLs.
+  -- Never block migration if storage schema is locked down differently; review RPC still validates URLs.
   null;
 end;
 $outer$;
@@ -690,7 +690,7 @@ $$;
 revoke all on function public.get_my_questions_by_phone(text) from public, authenticated;
 grant execute on function public.get_my_questions_by_phone(text) to anon, service_role;
 
--- Also expose variant_label on order_items for guest track; (already added in Migration 2 track_order).
+-- Also expose variant_label on order_items for guest tracking.
 
 -- ---------------------------------------------------------------------------
 -- 5. Newsletter campaigns, double opt-in, deliveries & email config

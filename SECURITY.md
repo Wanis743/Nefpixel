@@ -2,7 +2,7 @@
 
 NEFPIXEL is a **guest-only storefront** with a separate **staff-only operations workspace**. Shoppers never create an account: a guest order creates a CRM customer record and an order, nothing in `auth.users`. Only staff (`owner`, `admin`, `manager`, `support`) can authenticate.
 
-This document maps the threats reviewed during the December 2026 hardening pass to the controls implemented in the repository, and lists the platform-level actions that must be completed in the Supabase dashboard.
+This document maps the main threats to the storefront and back office to the controls implemented in the repository, and lists the platform-level settings that must be configured in the Supabase dashboard.
 
 ---
 
@@ -68,25 +68,25 @@ Controls:
 
 ---
 
-## 4. Hosted project status
+## 4. Hosted project configuration
 
-The hosted project `zclwdwelaoyzkmdrsygk` was hardened on 2026-12-22 through the Supabase Management API:
+The hosted project `zclwdwelaoyzkmdrsygk` uses the following security configuration:
 
 1. **Hardening migration applied** — `20261222000000_nefpixel_security_hardening.sql` (after `20261221000000_nefpixel_core.sql`). Verified live: `cost_price` hidden from anon (`42501`), customers/orders/promotions/newsletter denied to anon, dashboard/stock RPCs denied to anon, idempotent `place_order` + tracking without address/name.
 2. **Public sign-up disabled** — Auth config `disable_signup: true`; anonymous and phone providers off. Public `/auth/v1/signup` returns `422 signup_disabled`, and the deferred `nefpixel_guard_staff_signup` constraint trigger is the database backstop (a direct `auth.users` insert without a service-role `nefpixel_role` marker fails with `42501` at commit).
 3. **Staff provisioning works** — hosted GoTrue inserts the `auth.users` row before writing `app_metadata`, so the guard is `AFTER INSERT ... DEFERRABLE INITIALLY DEFERRED` and re-reads the final row. `nefpixel_sync_staff_meta` creates/updates the matching `profiles` row when GoTrue writes `app_metadata` after INSERT; `admin_set_staff_role` updates the `nefpixel_role` marker alongside `profiles.role`. Admin API create with `app_metadata.nefpixel_role` succeeds and without it fails.
-4. **Password security (hosted baseline)** — the hosted project previously had a 12-character minimum and no composition rules; the current security scan reports leaked-password protection disabled. The updated code requires 14–128 character mixed-case passwords with digits and symbols. Update hosted Auth settings to match, and enable leaked-password protection where the plan supports it.
+4. **Password security** — staff provisioning requires 14–128 character passwords with mixed case, digits and symbols and rejects trivial patterns. Hosted Auth should match with a 14-character minimum and mixed-case/digit/symbol composition rules. Leaked-password protection (HaveIBeenPwned) requires Supabase Pro+.
 5. **Sessions** — JWT expiry 3600 s, refresh-token rotation + reuse detection on.
-6. **MFA (strict AAL2 + owner-only break-glass)** — TOTP enroll/verify is enabled. Every staff role requires a verified TOTP factor and an AAL2 JWT for all protected SQL role helpers (`private.staff_mfa_satisfied`), except an explicit owner-only temporary bypass (`20270102090000_restore_owner_mfa_skip.sql`, restored at the owner's request): `private.owner_mfa_skip` has no direct table privileges; `set_owner_mfa_skip(integer)` verifies `profiles.role = 'owner'` and `is_active` server-side (`42501` for non-owners), clamps duration to **1–24 hours** from `now()` (never stacks), audit-logs every activation (`warning`) and early end (`info`) into `public.admin_audit_log`, and ends immediately with `p_hours = 0`. `private.staff_mfa_satisfied()` only honours the bypass while `expires_at > now()` and the caller's active profile is `owner`. The admin shell shows an amber countdown banner with **End 2FA skip & sign out** (ends the skip and signs out so AAL1 cannot continue). Non-owner staff never bypass verified TOTP + AAL2.
+6. **MFA (strict AAL2 + owner-only break-glass)** — TOTP enroll/verify is enabled. Every staff role requires a verified TOTP factor and an AAL2 JWT for all protected SQL role helpers (`private.staff_mfa_satisfied`), except an explicit owner-only temporary bypass (`20270102090000_restore_owner_mfa_skip.sql`): `private.owner_mfa_skip` has no direct table privileges; `set_owner_mfa_skip(integer)` verifies `profiles.role = 'owner'` and `is_active` server-side (`42501` for non-owners), clamps duration to **1–24 hours** from `now()` (never stacks), audit-logs every activation (`warning`) and early end (`info`) into `public.admin_audit_log`, and ends immediately with `p_hours = 0`. `private.staff_mfa_satisfied()` only honours the bypass while `expires_at > now()` and the caller's active profile is `owner`. The admin shell shows an amber countdown banner with **End 2FA skip & sign out** (ends the skip and signs out so AAL1 cannot continue). Non-owner staff never bypass verified TOTP + AAL2.
 7. **Auth rate limits** — GoTrue defaults retained (email 2/h, token refresh 150/h, verify 30/h); database-side limits live in `private.enforce_rate_limit`.
 8. **Inventory, MFA and indexing migrations:** applied inventory-ledger read restrictions, column-level product update grants that exclude direct stock writes, AAL2 checks for accounts with verified factors, and indexes for previously uncovered foreign keys.
-9. **Support data minimisation and mandatory MFA (applied):** `20261223043400_support_dashboard_and_product_access.sql` and `20261223050000_enforce_mfa_and_narrow_guest_rpcs.sql` are applied on the hosted project (verified live via PostgREST grants and RPC responses). Additional platform migrations `20261227081000`–`20261227089000` are applied via `npm run rollout:hosted` (or the **Deploy hosted backend** GitHub Actions workflow with `SUPABASE_ACCESS_TOKEN`).
+9. **Support data minimisation and mandatory MFA (applied):** `20261223043400_support_dashboard_and_product_access.sql` and `20261223050000_enforce_mfa_and_narrow_guest_rpcs.sql` are applied on the hosted project (verified live via PostgREST grants and RPC responses). Later migrations are applied via `npm run deploy:backend` (or the **Deploy hosted backend** GitHub Actions workflow with `SUPABASE_ACCESS_TOKEN`).
 10. **Expansion migration + Edge Function + Storage:** `20261223000000_nefpixel_expansion.sql` applied (store identity/legal fields, legal pages, buying guides, order tracking columns, customer-facing event notes, owner-only staff RPC, `media` bucket with manager-only write policies). `staff-admin` is owner-verified and uses a server-side service-role key; hosted media uploads are restricted to managers with public read-only delivery.
 11. **Deployment & still manual:** production site is live at https://nefpixel.vercel.app with `vercel.json` headers/CSP, and Supabase Auth `site_url`/allow-list point to it. Set `STAFF_ADMIN_ALLOWED_ORIGINS=https://nefpixel.vercel.app` (add only exact trusted origins) before deploying the Edge Function. In hosted Auth, raise the password minimum to 14, require mixed case/digits/symbols, enable leaked-password protection when supported, and require current-password reauthentication for password changes. Configure log drains/alerting and backups/PITR, and rotate the service-role key if it was ever shared.
 
 ---
 
-## Additional controls introduced with the platform rollout
+## 5. Data, integration and payment integrity
 
 * **Server-side secrets never leave `private.*`:** the Resend API key and sender config live in `private.newsletter_config`, and the Meta CAPI token, cron/webhook `internal_secret` and `capi_webhook_url` live in `private.integration_secrets`. Both tables have `ENABLE` and `FORCE ROW LEVEL SECURITY` with all privileges revoked from `anon` and `authenticated`. Admin RPCs (`admin_get_email_settings`, `admin_get_integration_status`) return `has_api_key` / `has_capi_token` booleans only. Raw config readers (`edge_get_email_config`, `edge_get_capi_config`, backup export RPCs) are executable by `service_role` only.
 * **Edge Function authorization**:
@@ -98,31 +98,31 @@ The hosted project `zclwdwelaoyzkmdrsygk` was hardened on 2026-12-22 through the
 * **Client error reporting privacy:** `api/client-error.ts` and `report_client_error` strip `password=`, `token=`, `Bearer ...` and query strings from messages, stacks and routes, cap payload sizes, rate-limit per IP and deduplicate by SHA-like fingerprint so noisy clients cannot flood the table.
 * **Backups & PII:** logical backups include customer PII (`customers`, `orders`) — they are stored only in gitignored `.local-data/backups/` locally and in private GitHub Actions artifacts (30-day retention) in CI. `scripts/verify-backup.mjs` restores every backup into an isolated PostgreSQL instance and verifies row counts, per-table SHA-256 digests and foreign-key integrity before recording success.
 
-## Batch-2 security controls (live on hosted DB)
+## 6. Trade-in, service and fulfillment security
 
 * **Trade-in photos (`tradein/`)**: `request_tradein_upload_tickets` (IP rate limit 15/h, max 4 files, image MIME only, ≤2 MB) mints `tradein/<yyyyMM>/<uuid>.<ext>` tickets in `private.media_upload_tickets`. `consume_upload_ticket` was widened to `^(reviews|tradein)/...` so the **existing** hosted `media_review_ticket_insert` Storage policy enforces one-time ticketed uploads for trade-in paths with no policy duplication. `submit_trade_in_request` (8/h per IP plus max 5/day per phone under advisory lock) validates `full_name`, normalized Algerian mobile, item type enum, condition enum and `private.clean_tradein_images` URL pattern (only our own Storage `tradein/` URLs accepted — external URLs rejected). `trade_in_requests` denies direct `anon` SELECT/INSERT (`revoke` on table); shoppers query status/offer via `lookup_trade_in(reference, phone)` which returns customer-safe fields only (never `internal_note` or other customers' data). Offers and promo generation require `is_manager()`; promo codes are `max_uses = 1` fixed `promotions` rows and their creation is written to `admin_audit_log` (`action = 'insert'` matching check constraint).
 * **Server-trusted prebuilt upgrade & service pricing**: `prepare_order_lines` whitelists `upgrade_option_ids` (UUID array, max 10 per line), groups lines by `(product_id, variant_id, sorted upgrade set)` so different configs never merge, rejects non-active/foreign option IDs and adds `sum(product_upgrade_options.price_delta)` on the server. Staff-only `unit_price_override` cannot be supplied by storefront callers. Paid services use `private.service_total_for` / `private.insert_order_services` against active `service_catalog` rows (never client prices) into `order_service_lines` (staff-only SELECT via `is_staff()`, all direct INSERT/UPDATE/DELETE revoked). Both `place_order` and `admin_create_order` validate payload key whitelists so unknown fields are rejected.
 * **Credit conso is offline/admin-only**: `credit_conso` enum value is rejected by storefront `place_order` (`not in ('cod','cib','edahabia','bank_transfer')`) and accepted only by staff `admin_create_order`. Changing finance tags (`admin_set_order_finance_details`) requires `is_manager()` and writes an `admin_audit_log` entry.
-* **Delivery micro-field validation & COD cash tender**: `private.apply_delivery_extras` enforces `time_slot in ('morning','afternoon','call_before')` (plus `''`), `parcel_count` between 1 and 20 (DB CHECK constraints), string length caps, and on storefront COD orders rejects `cash_tendered < total` (prevents requests for negative change from couriers). Staff editing uses `admin_update_order_delivery_extras` (`is_staff()`).
+* **Delivery field validation & COD cash tender**: `private.apply_delivery_extras` enforces `time_slot in ('morning','afternoon','call_before')` (plus `''`), `parcel_count` between 1 and 20 (DB CHECK constraints), string length caps, and on storefront COD orders rejects `cash_tendered < total` (prevents requests for negative change from couriers). Staff editing uses `admin_update_order_delivery_extras` (`is_staff()`).
 * **Reservations & expiry isolation**: `is_reservation` orders use `reservation_expires_at` in `expire_stale_pending_orders_core`; non-reservation pending orders keep exact `pending_order_expiry_hours` behavior (DB regression test asserts overdue reservations cancel and restore stock while fresh normal pending orders are untouched).
 * **Assembly photos privacy**: `assembly_photos` is staff-only via `admin_set_order_assembly_photos` (`is_staff()`, URL regex restricted to `/media/assembly/`, max 6). Storage policy `media_staff_assembly_insert` allows authenticated staff inserts only into `bucket_id = 'media'` with `storage.foldername(name))[1] = 'assembly'` and `is_staff()`. `track_order` never includes `assembly_photos` (verified by column allowlist in JSON build).
 * **Review votes & gallery**: `vote_review_helpful` (`anon`, 30/h per IP) stores only `md5(private.request_ip())` in private `review_helpful_votes` (no raw IPs, RLS forced, zero grants to clients), votes only `approved` reviews and increments `helpful_count` on new vote insert only. `featured_in_gallery` can only be set by staff through `admin_set_review_gallery_featured` and requires non-empty `images`.
 * **Alert lookup & velocity privacy**: `get_my_alerts` is IP rate-limited (12/h) and returns product display fields only (never returns phone numbers or internal notes). `get_stock_velocity_forecast` requires `is_manager()` (`42501` for anon and support).
-* **Products UPDATE grant fix**: added missing `GRANT UPDATE (gtin, mpn, barcode)` on `products` to `authenticated` (existing `products` table has column-level UPDATE grants and `products_manager_update` RLS restricts updates to `is_manager()`). Added DB regression tests for manager direct `UPDATE` of `gtin/mpn/barcode/condition_grade` and 0-row RLS filtering for support.
+* **Product identifier column grants**: `products` uses column-level `UPDATE` grants. `gtin`, `mpn`, `barcode` and `condition_grade` are updatable by `authenticated` only through the `products_manager_update` RLS policy (`is_manager()`), while `stock` and `cost_price` stay outside manager direct-update paths. Regression tests cover manager updates and 0-row RLS filtering for support.
 
-## 5. Verification
+## 7. Verification
 
 ```bash
 npm run typecheck      # strict TypeScript check over src/ and api/
 npm run test:unit      # Vitest unit tests (pricing/timbre parity, search, facets, URLs, orderDoc, security, SEO/JSON-LD, digests)
 npm run test:db        # 357 PostgreSQL assertions (RLS, grants, signup guard, strict AAL2 + owner-only MFA skip role/clamp/audit rules, variants/bundles, serials, POS, PO, credit notes, newsletter consent, CAPI secrets, backups)
 npm run build          # production build (hosted env)
-npm run test:e2e       # 9 Puppeteer browser scenarios against isolated local Supabase runtime (Chrome/Edge)
+npm run test:e2e       # 11 Puppeteer browser scenarios against isolated local Supabase runtime (Chrome/Edge)
 npm run check          # typecheck + unit tests + build + DB tests
 npm run backup         # logical backup of public.* + full restore verification into PGlite
 npm run backup:verify  # re-verify latest local backup archive
 npm run uptime:check   # synthetic probes against PUBLIC_SITE_URL (Telegram alert on failure)
-npm run rollout:hosted # apply hosted SQL migrations, deploy Edge Functions, harden Auth, run verified backup (needs SUPABASE_ACCESS_TOKEN)
+npm run deploy:backend # apply hosted SQL migrations, deploy Edge Functions, harden Auth, run verified backup (needs SUPABASE_ACCESS_TOKEN)
 ```
 
 Local runtime smoke checks (against `http://127.0.0.1:54321`):
@@ -134,7 +134,7 @@ Local runtime smoke checks (against `http://127.0.0.1:54321`):
 
 ---
 
-## 6. Research references
+## 8. References
 
 * OWASP Top 10:2025 — <https://owasp.org/Top10/2025/>
 * OWASP Credential Stuffing Prevention Cheat Sheet — <https://cheatsheetseries.owasp.org/cheatsheets/Credential_Stuffing_Prevention_Cheat_Sheet.html>
@@ -149,7 +149,7 @@ Local runtime smoke checks (against `http://127.0.0.1:54321`):
 * Supabase User Sessions (JWT expiry, refresh rotation, reuse detection) — <https://supabase.com/docs/guides/auth/sessions>
 * Supabase Auth Rate Limits — <https://supabase.com/docs/guides/auth/rate-limits>
 
-## Mandatory staff verification and origin controls
+## 9. Staff verification and origin controls
 
 All staff roles require a verified TOTP authenticator factor and an AAL2 session. The login flow requires enrollment before loading a staff profile. The `staff-admin` Edge Function accepts browser requests only from origins listed exactly in `STAFF_ADMIN_ALLOWED_ORIGINS`; keep the list limited to the production site and specifically trusted preview hosts. Requests without an Origin still require a verified owner JWT.
 

@@ -1,6 +1,6 @@
 -- Staff accounts that have enrolled a verified factor must use AAL2.
--- Accounts without a verified factor remain on the staged rollout path so existing
--- production staff are not locked out before they have enrolled their authenticator.
+-- Accounts without a verified factor are not blocked yet so existing staff
+-- are not locked out before they have enrolled their authenticator.
 
 create or replace function private.staff_mfa_satisfied()
 returns boolean

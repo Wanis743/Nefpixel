@@ -1,10 +1,10 @@
-// Applies platform SQL migrations to the hosted Supabase project, deploys new Edge Functions,
+// Applies SQL migrations to the hosted Supabase project, deploys Edge Functions,
 // tightens Auth password settings, reloads PostgREST schema cache, and runs a verified production backup.
 //
 // Requires a valid Supabase Personal Access Token (SUPABASE_ACCESS_TOKEN = sbp_...).
 // Get one at https://supabase.com/dashboard/account/tokens, then either:
-//   1) Run locally:  SUPABASE_ACCESS_TOKEN=sbp_... npm run rollout:hosted
-//      (or add SUPABASE_ACCESS_TOKEN=sbp_... to .env.local and run `npm run rollout:hosted`)
+//   1) Run locally:  SUPABASE_ACCESS_TOKEN=sbp_... npm run deploy:backend
+//      (or add SUPABASE_ACCESS_TOKEN=sbp_... to .env.local and run `npm run deploy:backend`)
 //   2) Or add SUPABASE_ACCESS_TOKEN to GitHub Actions secrets and run the "Deploy hosted backend" workflow.
 import fs from "node:fs";
 import path from "node:path";
@@ -63,7 +63,7 @@ console.log("Token OK. Applying new SQL migrations...");
 
 const migDir = path.join(root, "supabase/migrations");
 const migrations = fs.readdirSync(migDir).filter((f) => f.endsWith(".sql") && f >= "20261227081000").sort();
-if (!migrations.length) throw new Error("No platform migrations found.");
+if (!migrations.length) throw new Error("No SQL migrations found.");
 
 for (const file of migrations) {
   process.stdout.write(`  ${file} ... `);
@@ -73,7 +73,7 @@ for (const file of migrations) {
     console.log("OK");
   } catch (err) {
     console.log("FAILED");
-    throw new Error(`Migration ${file} failed on hosted DB. Fix before continuing (frontend is deployed safely in pre-migration fallback mode).\n${err.message}`);
+    throw new Error(`Migration ${file} failed on hosted DB. Fix before continuing (frontend gracefully falls back until SQL is applied).\n${err.message}`);
   }
 }
 
@@ -132,4 +132,4 @@ if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
   console.log("SUPABASE_SERVICE_ROLE_KEY not set — skipping immediate backup (scheduled workflow will run it).");
 }
 
-console.log("\nHosted backend rollout complete.");
+console.log("\nHosted backend deployment complete.");

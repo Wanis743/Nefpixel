@@ -16,7 +16,7 @@ import { useAdminAuth } from "../AdminAuth";
 import { Badge, ConfirmDialog, EmptyState, ErrorBlock, KpiCard, LoadingBlock, PageHeader, Stars } from "../ui";
 import { REVIEW_STATUS_LABEL, REVIEW_STATUS_TONE } from "../status";
 import { adminLang, t } from "../i18n";
-import { setReviewGalleryFeatured } from "../../../lib/adminExtrasApi";
+import { setReviewGalleryFeatured } from "../../../lib/operationsApi";
 
 import QuestionsPanel from "../components/QuestionsPanel";
 export default function Reviews() {

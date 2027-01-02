@@ -3,7 +3,7 @@ import { BellRing, CheckCircle2, ShoppingBag, TrendingDown } from "lucide-react"
 import { useStorefront } from "./StorefrontContext";
 import { applySeoHead } from "../../lib/seoHead";
 import { localizePath } from "../../lib/localeUrl";
-import { getMyAlerts } from "../../lib/storefrontExtrasApi";
+import { getMyAlerts } from "../../lib/customerRequestsApi";
 import type { MyAlertItem } from "../../lib/types";
 import { errorMessage } from "../../lib/supabase";
 import { ProductImage } from "./parts";

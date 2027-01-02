@@ -102,11 +102,11 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     variantRowsOpt,
     tierRowsOpt,
     bundleRowsOpt,
-    productExtrasOpt,
+    productIdentifiersOpt,
     reviewImagesOpt,
     serviceCatalogOpt,
     upgradeRowsOpt,
-    reviewExtraFlagsOpt,
+    reviewFlagsOpt,
     productCondOpt,
   ] = await Promise.all([
     sb.from("store_settings").select("*").eq("id", 1).limit(1),
@@ -206,11 +206,11 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     sb,
   ).then((rows) => rows.map(mapProduct).filter((p) => categoryIds.has(p.categoryId) && brandIds.has(p.brandId)));
 
-  // Merge optional product identifier columns (deployed in Migration 1).
-  const extraById = new Map<string, Record<string, unknown>>();
-  for (const r of productExtrasOpt || []) extraById.set(String(r.id), r);
+  // Merge optional product identifier columns when present in the schema.
+  const identifierById = new Map<string, Record<string, unknown>>();
+  for (const r of productIdentifiersOpt || []) identifierById.set(String(r.id), r);
   for (const p of products) {
-    const ex = extraById.get(p.id);
+    const ex = identifierById.get(p.id);
     if (ex) {
       p.gtin = String(ex.gtin || "");
       p.mpn = String(ex.mpn || "");
@@ -308,7 +308,7 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
   const slides = unwrap(slidesRes).map(mapHeroSlide).filter((s) => productIds.has(s.productId));
   const wilayas = unwrap(wilayasRes).map(mapWilaya);
   const reviewFlagMap = new Map<string, { helpfulCount: number; featuredInGallery: boolean }>();
-  for (const r of reviewExtraFlagsOpt || []) {
+  for (const r of reviewFlagsOpt || []) {
     reviewFlagMap.set(String(r.id), { helpfulCount: Number(r.helpful_count) || 0, featuredInGallery: Boolean(r.featured_in_gallery) });
   }
   const mappedReviews = reviews
@@ -316,7 +316,7 @@ export async function fetchStorefrontData(): Promise<StorefrontData> {
     .map((r) => ({ ...r, images: reviewImageMap.get(r.id) || [], helpfulCount: reviewFlagMap.get(r.id)?.helpfulCount ?? r.helpfulCount ?? 0, featuredInGallery: reviewFlagMap.get(r.id)?.featuredInGallery ?? false }));
 
   const capabilities: StorefrontCapabilities = {
-    extendedCatalog: Boolean(variantRowsOpt && productExtrasOpt),
+    marketingCookies: Boolean(variantRowsOpt && productIdentifiersOpt),
     photoReviews: Boolean(reviewImagesOpt),
     timbre: settingsRow.timbre_enabled !== undefined,
     newsletterCampaigns: Boolean(variantRowsOpt),
@@ -416,7 +416,7 @@ export interface PlaceOrderInput {
 
 export async function placeOrder(
   payload: PlaceOrderInput,
-  opts?: { allowTrackingFields?: boolean },
+  opts?: { allowMarketingCookies?: boolean },
 ): Promise<PlaceOrderResult> {
   const sb = requirePublicSupabase();
   const cleanItems = payload.items.map((i) => ({
@@ -435,7 +435,7 @@ export async function placeOrder(
   const cleanPayload: Record<string, unknown> = { ...payload, delivery: cleanDelivery, items: cleanItems };
   if (payload.services && payload.services.length) cleanPayload.services = payload.services.slice(0, 10);
   else delete cleanPayload.services;
-  if (!opts?.allowTrackingFields) {
+  if (!opts?.allowMarketingCookies) {
     delete cleanPayload.fbp;
     delete cleanPayload.fbc;
   }

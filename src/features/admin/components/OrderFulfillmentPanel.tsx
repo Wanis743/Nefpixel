@@ -7,17 +7,17 @@ import {
   updateOrderDeliveryExtras,
   uploadAssemblyPhotos,
   setOrderAssemblyPhotos,
-} from "../../../lib/adminExtrasApi";
+} from "../../../lib/operationsApi";
 import { renderParcelLabelsHtml } from "../../../lib/shippingLabels";
 import { useAdminAuth } from "../AdminAuth";
-import { useLabelStoreInfo, orderToShippingInfo, usePrintBlockedToast, openAdminPrint } from "./AdminPrintHelpers";
+import { useLabelStoreInfo, orderToShippingInfo, usePrintBlockedToast, openAdminPrint } from "./PrintHelpers";
 import { Badge, LoadingBlock } from "../ui";
 import { useToast } from "../../../components/Toast";
 import { errorMessage } from "../../../lib/supabase";
 import { formatMoney, formatDateTime } from "../../../lib/format";
 import { adminLang, t } from "../i18n";
 
-export default function OrderExtrasPanel({ order }: { order: Order }) {
+export default function OrderFulfillmentPanel({ order }: { order: Order }) {
   const { canManage } = useAdminAuth();
   const qc = useQueryClient();
   const toast = useToast();

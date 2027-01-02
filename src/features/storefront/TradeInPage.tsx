@@ -3,7 +3,7 @@ import { ArrowLeftRight, CheckCircle2, Copy, Search, Upload, MessageCircle } fro
 import { useStorefront } from "./StorefrontContext";
 import { applySeoHead } from "../../lib/seoHead";
 import { localizePath } from "../../lib/localeUrl";
-import { submitTradeInRequest, lookupTradeIn } from "../../lib/storefrontExtrasApi";
+import { submitTradeInRequest, lookupTradeIn } from "../../lib/customerRequestsApi";
 import type { TradeInLookupResult } from "../../lib/types";
 import { useToast } from "../../components/Toast";
 import { errorMessage } from "../../lib/supabase";

@@ -1,4 +1,4 @@
--- Batch 3 operational features (PGlite-safe: no non-WASM extensions created here):
+-- Counter sales, returns, suppliers and order lifecycle automation:
 --   1. Staff manual phone / walk-in order creation RPC.
 --   2. Verified-purchase reviews tied to delivered orders (+ order number & phone).
 --   3. Returns / RMA tickets and per-item serial numbers.

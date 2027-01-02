@@ -1,7 +1,4 @@
--- Restore owner-only temporary 2FA break-glass skip at the store owner's explicit request.
--- Off by default (expires_at is NULL until enabled). Owner-only role check in SQL, 1-24h clamp, audited.
-
--- Temporary, owner-only break-glass bypass for mandatory TOTP/AAL2 setup.
+-- Temporary, owner-only 2FA break-glass bypass for mandatory TOTP/AAL2 setup.
 -- Off by default. Owner can enable it from the login screen for at most 24 hours (clamped server-side),
 -- or end it early. Manager/admin/support roles are NEVER affected. Every toggle is audit-logged.
 

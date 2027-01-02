@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Save } from "lucide-react";
-import { listServiceCatalogAdmin, saveServiceCatalogAdmin } from "../../../lib/adminExtrasApi";
+import { listServiceCatalogAdmin, saveServiceCatalogAdmin } from "../../../lib/operationsApi";
 import type { ServiceItem } from "../../../lib/types";
 import { useAdminAuth } from "../AdminAuth";
 import { useToast } from "../../../components/Toast";

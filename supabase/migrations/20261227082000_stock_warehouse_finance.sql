@@ -1,4 +1,4 @@
--- NEFPIXEL platform rollout (2/4): unit-level serial tracking + guest warranty lookup,
+-- Unit-level serial tracking + guest warranty lookup,
 -- counter POS orders & cash-drawer shifts, purchase orders + receiving + landed cost + cost history,
 -- credit notes (Avoir) + partial refunds + stamp duty on documents + accounting export,
 -- courier/COD delivery analytics, and search/zero-result analytics.

@@ -37,9 +37,9 @@ import {
 import { formatMoney, formatNumber, localized, slugify } from "../../../lib/format";
 import { errorMessage } from "../../../lib/supabase";
 import type { Brand, Category, Localized, PriceTier, Product, ProductStatus, UseCase } from "../../../lib/types";
-import ProductCommerceEditors from "../components/ProductCommerceEditors";
+import ProductPricingAndBundles from "../components/ProductPricingAndBundles";
 import PrebuiltUpgradesEditor from "../components/PrebuiltUpgradesEditor";
-import { CatalogBulkBar, CatalogImportModal } from "../components/CatalogBulkTools";
+import { BulkProductBar, ProductImportModal } from "../components/BulkProductTools";
 import { useToast } from "../../../components/Toast";
 import CategoryIcon, { CATEGORY_ICON_KEYS } from "../../../components/CategoryIcon";
 import { Badge, ConfirmDialog, Drawer, EmptyState, ErrorBlock, LoadingBlock, PageHeader, Pagination } from "../ui";
@@ -427,7 +427,7 @@ export default function Catalog() {
 
       {tab === "products" && (
         <>
-        <CatalogBulkBar
+        <BulkProductBar
           selectedIds={selectedIds}
           setSelectedIds={setSelectedIds}
           filteredProducts={filteredProducts}
@@ -722,7 +722,7 @@ export default function Catalog() {
         )}
       </Drawer>
 
-      <CatalogImportModal
+      <ProductImportModal
         open={importOpen}
         onClose={() => setImportOpen(false)}
         brands={brands}
@@ -1261,7 +1261,7 @@ function ProductForm({
       {variants.length > 0 && (
         <p className="adm-hint">{t("Stock is computed from active variants (sum = {sum} units). Editing base stock alone is overridden by variants.", { sum: variants.filter((v) => v.isActive).reduce((s, v) => s + (v.stock || 0), 0) })}</p>
       )}
-      <ProductCommerceEditors
+      <ProductPricingAndBundles
         productId={product?.id}
         baseSku={sku}
         basePrice={price}

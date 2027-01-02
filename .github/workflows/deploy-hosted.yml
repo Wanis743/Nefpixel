@@ -1,6 +1,6 @@
 name: Deploy hosted backend
 
-# Manual rollout of SQL migrations + newsletter-send / capi-events Edge Functions to hosted Supabase.
+# Manually deploy SQL migrations and the newsletter-send / capi-events Edge Functions to hosted Supabase.
 # Requires GitHub Actions secret SUPABASE_ACCESS_TOKEN (Personal Access Token sbp_...) plus
 # SUPABASE_SERVICE_ROLE_KEY (already configured for backups).
 
@@ -42,4 +42,4 @@ jobs:
             echo "::error::Add SUPABASE_ACCESS_TOKEN to GitHub repository secrets (https://supabase.com/dashboard/account/tokens), then re-run this workflow."
             exit 2
           fi
-          node scripts/rollout-hosted.mjs
+          node scripts/deploy-backend.mjs

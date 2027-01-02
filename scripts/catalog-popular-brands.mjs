@@ -1,4 +1,4 @@
-// Second Algeria-market expansion (December 2026): the brands and models local
+// Popular component and peripheral brands in the Algerian market: the models local
 // shoppers ask for most across every category — GPUs (Sapphire, Palit, Zotac,
 // PNY, PowerColor, Inno3D, Colorful, Galax, Manli, ASRock, Intel Arc), power
 // (Thermaltake, Seasonic, Be Quiet!, FSP, Antec, Xigmatek, Cougar, Aerocool,
@@ -16,7 +16,7 @@
 //             10 Alimentations · 11 Boîtiers · 12 Refroidissement · 13 Réseau · 14 Souris
 //             15 Onduleurs & protection · 16 Accessoires
 
-export const algeriaBrands2 = [
+export const popularBrands = [
   // Graphics cards, motherboards & CPUs
   "Sapphire", "Palit", "Zotac", "PNY", "PowerColor", "Inno3D", "Colorful", "Galax", "Manli", "Biostar",
   // Power supplies, cases & cooling
@@ -36,7 +36,7 @@ export const algeriaBrands2 = [
   "CyberPower", "Tecnoware",
 ];
 
-export const algeriaCatalog2 = [
+export const popularProducts = [
   // ------------------------------------------------------------ PC gamer (0)
   ["NEFPIXEL", "Vortex Pro RTX 5070", 0, 399900, 429900, "Ryzen 7 9700X|RTX 5070|32 GB DDR5|SSD NVMe 2 TB|850 W", 5],
   ["NEFPIXEL", "Frost S RTX 5060", 0, 279900, 0, "Ryzen 5 7500F|RTX 5060|16 GB DDR5|SSD NVMe 1 TB|650 W", 7],

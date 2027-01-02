@@ -11,7 +11,7 @@ import { normalizeAlgerianPhone, safeImageUrl } from "../../../lib/security";
 import { effectiveStock, unitPriceFor } from "../../../lib/pricing";
 import { groupUpgradeSlots } from "../../../lib/prebuilt";
 import ProductLightbox from "../ProductLightbox";
-import { voteReviewHelpful } from "../../../lib/storefrontExtrasApi";
+import { voteReviewHelpful } from "../../../lib/customerRequestsApi";
 import { localized, formatDate } from "../../../lib/format";
 import type { Product } from "../../../lib/types";
 

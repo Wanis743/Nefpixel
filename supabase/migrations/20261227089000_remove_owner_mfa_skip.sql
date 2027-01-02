@@ -1,4 +1,4 @@
--- NEFPIXEL security follow-up: remove the temporary owner 24h MFA skip once EVERY active staff
+-- Remove the temporary owner 24h MFA skip once EVERY active staff
 -- account has a verified TOTP factor (enforced by the deployment script and safe on fresh installs).
 -- Staff must authenticate with AAL2 and a verified TOTP factor for all privileged roles.
 

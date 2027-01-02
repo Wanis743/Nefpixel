@@ -8,7 +8,7 @@ import { renderCourierManifestHtml, renderParcelLabelsHtml } from "../../../lib/
 import { formatMoney } from "../../../lib/format";
 import { Badge, LoadingBlock } from "../ui";
 import { useToast } from "../../../components/Toast";
-import { useLabelStoreInfo, orderToShippingInfo, usePrintBlockedToast } from "./AdminPrintHelpers";
+import { useLabelStoreInfo, orderToShippingInfo, usePrintBlockedToast } from "./PrintHelpers";
 import { openPrintHtml } from "../../../lib/printHtml";
 import { adminLang, t } from "../i18n";
 

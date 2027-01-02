@@ -1,4 +1,4 @@
--- NEFPIXEL platform rollout (4/4): catalog bulk operations (status/category/flags/price)
+-- Catalog bulk operations (status/category/flags/price)
 -- and ledger-consistent bulk stock adjustments + transactional per-row CSV product import.
 
 create or replace function public.admin_bulk_update_products(p_ids uuid[], p_patch jsonb)

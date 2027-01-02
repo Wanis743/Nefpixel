@@ -91,7 +91,7 @@ export default function CheckoutPanel() {
   }, [settings.codEnabled, settings.cibEnabled, settings.edahabiaEnabled, settings.bankTransferEnabled]);
 
   const mutation = useMutation({
-    mutationFn: (p: PlaceOrderInput) => placeOrder(p, { allowTrackingFields: capabilities.extendedCatalog }),
+    mutationFn: (p: PlaceOrderInput) => placeOrder(p, { allowMarketingCookies: capabilities.marketingCookies }),
     onSuccess: (data, variables) => {
       clearCheckoutIdempotencyKey(variables.idempotency_key);
       setResult(data);
@@ -282,7 +282,7 @@ export default function CheckoutPanel() {
         ...(entry.upgradeIds && entry.upgradeIds.length ? { upgrade_option_ids: entry.upgradeIds } : {}),
       })),
       ...(selectedServiceCodes.length ? { services: selectedServiceCodes } : {}),
-      ...(capabilities.extendedCatalog
+      ...(capabilities.marketingCookies
         ? { fbp: readCookieSafe("_fbp"), fbc: readCookieSafe("_fbc") }
         : {}),
       promo_code: promo?.valid ? promo.code ?? promoCode : null,

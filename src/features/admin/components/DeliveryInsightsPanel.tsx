@@ -7,7 +7,7 @@ import { errorMessage } from "../../../lib/supabase";
 import { Badge, KpiCard, LoadingBlock } from "../ui";
 import { adminLang, t } from "../i18n";
 
-export default function DashboardExtraPanels() {
+export default function DeliveryInsightsPanel() {
   const [days, setDays] = useState(30);
   const delQuery = useQuery({
     queryKey: ["admin", "delivery-analytics", days],

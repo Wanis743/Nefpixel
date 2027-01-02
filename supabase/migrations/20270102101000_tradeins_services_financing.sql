@@ -1,4 +1,4 @@
--- Batch 2 (part 2): condition grades, prebuilt upgrades, paid services, delivery micro-fields,
+-- Condition grades, prebuilt upgrades, paid services, delivery micro-fields,
 -- trade-in with ticketed photos, credit-conso finance tags, reservations, review votes & gallery,
 -- guest on-site alert lookup and stock velocity forecast.
 

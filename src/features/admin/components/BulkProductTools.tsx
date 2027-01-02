@@ -76,7 +76,7 @@ export function parseCsv(text: string): string[][] {
   return out;
 }
 
-export function CatalogBulkBar({
+export function BulkProductBar({
   selectedIds,
   setSelectedIds,
   filteredProducts,
@@ -314,7 +314,7 @@ export function CatalogBulkBar({
   );
 }
 
-export function CatalogImportModal({
+export function ProductImportModal({
   open,
   onClose,
   brands,

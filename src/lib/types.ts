@@ -602,7 +602,7 @@ export interface RmaTicket {
 }
 
 export interface StorefrontCapabilities {
-  extendedCatalog: boolean;
+  marketingCookies: boolean;
   photoReviews: boolean;
   timbre: boolean;
   newsletterCampaigns: boolean;

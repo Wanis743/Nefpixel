@@ -24,7 +24,7 @@ import { useToast } from "../../../components/Toast";
 import { Badge, Drawer, EmptyState, ErrorBlock, KpiCard, LoadingBlock, PageHeader, Pagination } from "../ui";
 import { MOVEMENT_REASON_LABEL, stockTone } from "../status";
 import { adminLang, t } from "../i18n";
-import InventorySerialsPanel from "../components/InventorySerialsPanel";
+import SerialUnitsPanel from "../components/SerialUnitsPanel";
 
 const PAGE_SIZE = 10;
 type AdjustReason = Extract<MovementReason, "restock" | "correction" | "damage" | "return">;
@@ -124,7 +124,7 @@ export default function Inventory() {
         <button type="button" className={view === "serials" ? "active" : ""} onClick={() => setView("serials")}>{t("Serial numbers (warranty units)")}</button>
       </div>
       {view === "serials" ? (
-        <InventorySerialsPanel products={products} />
+        <SerialUnitsPanel products={products} />
       ) : (
       <>
       <section className="adm-kpi-grid">

@@ -12,7 +12,7 @@ import { ImageUpload } from "../ImageUpload";
 import { completeLocalized, LocaleFields } from "../LocaleFields";
 import { adminLocale, t } from "../i18n";
 import Landing from "./Landing";
-import { MarketingSettingsPanel, SystemHealthPanel } from "../components/SettingsExtraTabs";
+import { MarketingSettingsPanel, SystemHealthPanel } from "../components/IntegrationsSettings";
 import ServiceCatalogSettingsCard from "../components/ServiceCatalogSettingsCard";
 
 type SettingsTab = "landing" | "store" | "legal" | "delivery" | "marketing" | "system";

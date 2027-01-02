@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
-import { listPrebuiltUpgradesAdmin, savePrebuiltUpgradesAdmin, type PrebuiltUpgradeDraft } from "../../../lib/adminExtrasApi";
+import { listPrebuiltUpgradesAdmin, savePrebuiltUpgradesAdmin, type PrebuiltUpgradeDraft } from "../../../lib/operationsApi";
 import type { Product } from "../../../lib/types";
 import { useToast } from "../../../components/Toast";
 import { errorMessage } from "../../../lib/supabase";

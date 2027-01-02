@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, MessageCircle, RefreshCw, Sparkles } from "lucide-react";
-import { fetchTradeIns, updateTradeInRequest } from "../../../lib/adminExtrasApi";
+import { fetchTradeIns, updateTradeInRequest } from "../../../lib/operationsApi";
 import type { TradeInRequest } from "../../../lib/types";
 import { useAdminAuth } from "../AdminAuth";
 import { Badge, Drawer, EmptyState, LoadingBlock, PageHeader, Pagination } from "../ui";

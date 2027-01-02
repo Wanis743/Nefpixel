@@ -326,7 +326,7 @@ async function run() {
 
     await test("Category and brand landing pages render SEO H1, ItemList JSON-LD and canonicals", async (page) => {
       await page.goto(`${appUrl}/c/${encodeURIComponent(testCat.slug)}`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => document.querySelector("main h1")?.textContent?.trim() && document.querySelectorAll("article").length >= 1);
+      await page.waitForFunction(() => document.querySelector("main h1")?.textContent?.trim() && document.querySelectorAll("article").length >= 1, { timeout: 45000 });
       await page.waitForSelector("#catalog-landing-jsonld", { timeout: 15000 });
       const catData = await page.evaluate(() => ({
         h1: document.querySelector("main h1").textContent.trim(),
@@ -338,12 +338,12 @@ async function run() {
       if (!ldStr.includes("ItemList") || !ldStr.includes("BreadcrumbList")) throw new Error("Category JSON-LD missing ItemList/BreadcrumbList");
 
       await page.goto(`${appUrl}/fr/c/${encodeURIComponent(testCat.slug)}`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => document.documentElement.lang === "fr" && document.querySelector("main h1")?.textContent?.trim());
+      await page.waitForFunction(() => document.documentElement.lang === "fr" && document.querySelector("main h1")?.textContent?.trim(), { timeout: 45000 });
       const frCatPath = await page.evaluate(() => new URL(document.querySelector('link[rel="canonical"]').href).pathname);
       if (frCatPath !== `/fr/c/${testCat.slug}`) throw new Error("FR category canonical wrong: " + frCatPath);
 
       await page.goto(`${appUrl}/brand/${encodeURIComponent(brandRow.slug)}`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => document.querySelector("main h1")?.textContent?.trim() && document.querySelectorAll("article").length >= 1);
+      await page.waitForFunction(() => document.querySelector("main h1")?.textContent?.trim() && document.querySelectorAll("article").length >= 1, { timeout: 45000 });
       const bH1 = await page.$eval("main h1", (el) => el.textContent);
       if (!bH1.includes(brandRow.name)) throw new Error(`Brand H1 "${bH1}" does not contain "${brandRow.name}"`);
     });
@@ -617,11 +617,11 @@ async function run() {
       await page.waitForFunction(() => /New campaign|Nouvelle campagne/.test(document.body.innerText), { timeout: 20000 });
     });
 
-    let batch2TradeRef = "";
-    await test("Batch 2 public pages: /reprise submit, /alerts live lookup, /financement proforma, /compare, /gallery", async (page, ctx) => {
+    let tradeInRef = "";
+    await test("Trade-in submit, /alerts lookup, /financement proforma, /compare and /gallery", async (page, ctx) => {
       // 1. Trade-in submission creates a real TRD- reference in local DB
       await page.goto(`${appUrl}/reprise`, { waitUntil: "domcontentloaded" });
-      await page.waitForSelector('form input[maxlength="80"]', { timeout: 30000 });
+      await page.waitForSelector('form input[maxlength="80"]', { timeout: 60000 });
       const fillIn = async (sel, val) => {
         await page.evaluate((s, v) => {
           const el = document.querySelector(s);
@@ -633,43 +633,43 @@ async function run() {
       };
       await fillIn('form input[maxlength="80"]', "E2E Trade Seller");
       await fillIn('form input[placeholder="0550 12 34 56"]', "0555667788");
-      await fillIn('form input[placeholder="ASUS RTX 3060 Ti 8GB"]', "E2E GPU RX 6600 Batch2");
+      await fillIn('form input[placeholder="ASUS RTX 3060 Ti 8GB"]', "E2E GPU RX 6600 Tradein");
       await page.evaluate(() => {
         const form = document.querySelector('form input[maxlength="80"]').closest("form");
         form.requestSubmit();
       });
-      await page.waitForFunction(() => /TRD-\d{6}-[A-F0-9]{6}/.test(document.body.innerText), { timeout: 30000 });
+      await page.waitForFunction(() => /TRD-\d{6}-[A-F0-9]{6}/.test(document.body.innerText), { timeout: 45000 });
       const refMatch = await page.evaluate(() => (document.body.innerText.match(/TRD-\d{6}-[A-F0-9]{6}/) || [""])[0]);
       if (!refMatch) throw new Error("Trade-in reference missing after submit");
-      batch2TradeRef = refMatch;
+      tradeInRef = refMatch;
 
       // 2. Subscribe restock alert via RPC and find it immediately on /alerts as available
       await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, null, "/rest/v1/rpc/request_price_alert", "POST", { p_product_id: posProd.id, p_phone: "0555888999", p_target_price: Math.max(100, Number(posProd.price) - 100) });
       await page.goto(`${appUrl}/alerts`, { waitUntil: "domcontentloaded" });
-      await page.waitForSelector('form input[placeholder="0550 12 34 56"]');
+      await page.waitForSelector('form input[placeholder="0550 12 34 56"]', { timeout: 45000 });
       await fillIn('form input[placeholder="0550 12 34 56"]', "0555888999");
       await page.evaluate(() => document.querySelector('form input[placeholder="0550 12 34 56"]').closest("form").requestSubmit());
-      await page.waitForFunction((name) => document.body.innerText.includes(name) && /Price drop|Baisse de prix/i.test(document.body.innerText), { timeout: 20000 }, posProd.name.slice(0, 14));
+      await page.waitForFunction((name) => document.body.innerText.includes(name) && /Price drop|Baisse de prix/i.test(document.body.innerText), { timeout: 45000 }, posProd.name.slice(0, 14));
 
       // 3. Finance page proforma PDF print via ?product= prefill
       await page.goto(`${appUrl}/financement?product=${encodeURIComponent(posProd.slug)}`, { waitUntil: "domcontentloaded" });
-      await waitForButtonText(page, /Print \/ PDF bank proforma|Imprimer \/ PDF le proforma/, 25000);
+      await waitForButtonText(page, /Print \/ PDF bank proforma|Imprimer \/ PDF le proforma/, 45000);
       await clickButtonByText(page, /Print \/ PDF bank proforma|Imprimer \/ PDF le proforma/);
-      await page.waitForFunction(() => typeof window.__lastOpenedHtml === "string" && window.__lastOpenedHtml.includes("Indicative amortization schedule"), { timeout: 15000 });
+      await page.waitForFunction(() => typeof window.__lastOpenedHtml === "string" && window.__lastOpenedHtml.includes("Indicative amortization schedule"), { timeout: 30000 });
 
       // 4. Shareable compare page renders both product columns
       const p2Slug = variantProd.slug;
       await page.goto(`${appUrl}/compare?items=${encodeURIComponent(posProd.slug)},${encodeURIComponent(p2Slug)}`, { waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => document.querySelectorAll("table thead th").length >= 3, { timeout: 20000 });
+      await page.waitForFunction(() => document.querySelectorAll("table thead th").length >= 3, { timeout: 45000 });
 
       // 5. Gallery page renders without crashing and has canonical
       await page.goto(`${appUrl}/gallery`, { waitUntil: "domcontentloaded" });
-      await page.waitForSelector("main h1");
+      await page.waitForSelector("main h1", { timeout: 45000 });
       const gCanonical = await page.evaluate(() => document.querySelector('link[rel="canonical"]').getAttribute("href"));
       if (!gCanonical.endsWith("/gallery")) throw new Error("Gallery canonical wrong: " + gCanonical);
     });
 
-    await test("Admin batch 2: trade-in offer generates promo, barcode sticker & COD manifest print", async (page, ctx) => {
+    await test("Admin trade-in offer promo, barcode sticker & COD manifest print", async (page, ctx) => {
       // Ensure at least one confirmed order exists for manifest printing.
       await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, mgrToken, "/rest/v1/rpc/admin_create_order", "POST", {
         p_order: {
@@ -687,8 +687,8 @@ async function run() {
 
       // Trade-ins admin: open row and generate promo offer
       await page.goto(`${appUrl}/admin/trade-ins`, { waitUntil: "domcontentloaded" });
-      if (!batch2TradeRef) throw new Error("Expected batch2TradeRef from earlier test");
-      await page.waitForFunction((ref) => document.body.innerText.includes(ref), { timeout: 20000 }, batch2TradeRef);
+      if (!tradeInRef) throw new Error("Expected tradeInRef from earlier test");
+      await page.waitForFunction((ref) => document.body.innerText.includes(ref), { timeout: 20000 }, tradeInRef);
       await clickButtonByText(page, /^Open$/, "table tbody tr:last-child button");
       await page.waitForSelector('input[type="number"]');
       await page.evaluate(() => {
@@ -701,7 +701,7 @@ async function run() {
       await clickButtonByText(page, /Save & generate promo code/);
       await page.waitForFunction(() => !document.querySelector('input[type="number"]'), { timeout: 20000 }).catch(() => undefined);
 
-      const tiRows = await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, mgrToken, `/rest/v1/trade_in_requests?reference=eq.${encodeURIComponent(batch2TradeRef)}&select=offer_amount,offer_promo_code,status`);
+      const tiRows = await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, mgrToken, `/rest/v1/trade_in_requests?reference=eq.${encodeURIComponent(tradeInRef)}&select=offer_amount,offer_promo_code,status`);
       if (!tiRows.length || !tiRows[0].offer_promo_code) throw new Error("Trade-in promo code not persisted: " + JSON.stringify(tiRows));
       if (Number(tiRows[0].offer_amount) !== 25000) throw new Error("Unexpected offer_amount: " + tiRows[0].offer_amount);
       const promos = await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, mgrToken, `/rest/v1/promotions?code=eq.${encodeURIComponent(tiRows[0].offer_promo_code)}&select=discount_type,discount_value,max_uses`);

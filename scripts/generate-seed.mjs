@@ -3,9 +3,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { catalogExtra, categoryCopy, categoryUses } from "./catalog-extra.mjs";
+import { brandRangeCatalog, categoryCopy, categoryUses } from "./catalog-brand-range.mjs";
 import { algeriaCatalog } from "./catalog-algeria.mjs";
-import { algeriaBrands2, algeriaCatalog2 } from "./catalog-algeria-2.mjs";
+import { popularBrands, popularProducts } from "./catalog-popular-brands.mjs";
 import { legalPages, buyingGuides } from "./content-seed.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,7 +61,7 @@ const brands = [
   "Acer", "Intel", "ASRock", "LG", "Aula", "A4Tech", "Crucial", "DeepCool", "Arctic", "Ugreen",
   "Anker", "Baseus", "Lexar", "APC", "Eaton", "Legrand", "TeamGroup", "Fifine",
   // December 2026 second expansion — more Algeria best-seller brands
-  ...algeriaBrands2,
+  ...popularBrands,
 ];
 const brandIndex = (name) => brands.indexOf(name);
 const slugify = (s) =>
@@ -278,14 +278,14 @@ const products = rawProducts.map(([id, brand, name, price, old, spec, uses, desc
   warranty: cat === 0 ? 24 : 12,
 }));
 
-// Extra catalog: every brand receives many additional real products. Descriptions
-// are generated from category templates so the catalog stays consistent.
-const extraStartId = Math.max(...products.map((p) => p.id)) + 1;
-const extraProducts = catalogExtra.map(([brand, name, cat, price, old, spec, stock], i) => {
+// Brand range catalog: additional products across every brand. Descriptions
+// use category templates so the catalog stays consistent.
+const brandRangeStartId = Math.max(...products.map((p) => p.id)) + 1;
+const brandRangeProducts = brandRangeCatalog.map(([brand, name, cat, price, old, spec, stock], i) => {
   const copy = categoryCopy[cat];
   if (!copy) throw new Error(`Unknown category ${cat} for ${brand} ${name}`);
   if (!brands.includes(brand)) throw new Error(`Unknown brand ${brand}`);
-  const id = extraStartId + i;
+  const id = brandRangeStartId + i;
   return {
     id,
     brand,
@@ -303,11 +303,11 @@ const extraProducts = catalogExtra.map(([brand, name, cat, price, old, spec, sto
     warranty: cat === 0 ? 24 : 12,
   };
 });
-products.push(...extraProducts);
+products.push(...brandRangeProducts);
 
 // Algeria-market expansion (December 2026): more laptops, components, power protection
 // and everyday accessories that local shoppers ask for most.
-const algeriaStartId = extraStartId + catalogExtra.length;
+const algeriaStartId = brandRangeStartId + brandRangeCatalog.length;
 const algeriaProducts = algeriaCatalog.map(([brand, name, cat, price, old, spec, stock], i) => {
   const copy = categoryCopy[cat];
   if (!copy) throw new Error(`Unknown category ${cat} for ${brand} ${name}`);
@@ -332,14 +332,14 @@ const algeriaProducts = algeriaCatalog.map(([brand, name, cat, price, old, spec,
 });
 products.push(...algeriaProducts);
 
-// Second Algeria expansion (December 2026): 50 more brands popular in Algeria and
-// more models in every category (GPUs, laptops, monitors, peripherals, storage, UPS…).
-const algeria2StartId = algeriaStartId + algeriaCatalog.length;
-const algeria2Products = algeriaCatalog2.map(([brand, name, cat, price, old, spec, stock], i) => {
+// Popular component and peripheral brands in Algeria across GPUs, laptops,
+// monitors, peripherals, storage, UPS and other categories.
+const popularStartId = algeriaStartId + algeriaCatalog.length;
+const popularProductsRows = popularProducts.map(([brand, name, cat, price, old, spec, stock], i) => {
   const copy = categoryCopy[cat];
   if (!copy) throw new Error(`Unknown category ${cat} for ${brand} ${name}`);
   if (!brands.includes(brand)) throw new Error(`Unknown brand ${brand}`);
-  const id = algeria2StartId + i;
+  const id = popularStartId + i;
   return {
     id,
     brand,
@@ -357,7 +357,7 @@ const algeria2Products = algeriaCatalog2.map(([brand, name, cat, price, old, spe
     warranty: cat === 0 ? 24 : 12,
   };
 });
-products.push(...algeria2Products);
+products.push(...popularProductsRows);
 const featuredNames = new Set([
   "Nova RTX 4060", "Nitro V 15", "F75", "Back-UPS BX650CI", "P3 Plus 1 TB", "Ryzen 5 5600",
   "Pulse Radeon RX 9060 XT 16 GB", "MagicBook X16 2025", "MOBIUZ EX2710Q", "R1280T", "Barracuda 1 TB",
