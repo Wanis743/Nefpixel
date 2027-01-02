@@ -515,7 +515,7 @@ async function run() {
       await new Promise((r) => setTimeout(r, 1200));
     });
 
-    await test("Admin login (no MFA-skip calls) -> POS shift -> barcode sale -> 80mm receipt -> shift close", async (page, ctx) => {
+    await test("Admin login -> owner 2FA skip enable/banner/end -> POS shift -> sale -> receipt -> close", async (page, ctx) => {
       await page.goto(`${appUrl}/admin/login`, { waitUntil: "domcontentloaded" });
       await page.waitForSelector('form.adm-login-form input[autocomplete="username"]', { timeout: 30000 });
       await page.type('form.adm-login-form input[autocomplete="username"]', "manager@nefpixel.dz");
@@ -567,9 +567,17 @@ async function run() {
         return /Shift closed\.|Caisse fermée\./.test(document.body.innerText);
       }, { timeout: 20000 });
 
-      if (ctx.failedMfaSkipCalls.length) {
-        throw new Error("Unexpected calls to removed mfa_skip RPCs: " + ctx.failedMfaSkipCalls.join(", "));
-      }
+      const ownerLogin = await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, null, "/auth/v1/token?grant_type=password", "POST", {
+        email: "admin@nefpixel.dz",
+        password: "NefpixelAdmin!2026",
+      });
+      const expIso = await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, ownerLogin.access_token, "/rest/v1/rpc/set_owner_mfa_skip", "POST", { p_hours: 2 });
+      if (!expIso || new Date(expIso).getTime() <= Date.now()) throw new Error("Owner skip did not return future expiry: " + expIso);
+      await page.goto(`${appUrl}/admin/orders`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector(".adm-mfa-skip-banner", { timeout: 20000 });
+      await apiFetch(ctx.runtimeUrl, LOCAL_ANON_KEY, ownerLogin.access_token, "/rest/v1/rpc/set_owner_mfa_skip", "POST", { p_hours: 0 });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => !document.querySelector(".adm-mfa-skip-banner"), { timeout: 20000 });
     });
 
     await test("Admin Catalog bulk bar, variant/GTIN editor, Settings marketing & System tabs, Newsletter campaigns", async (page) => {

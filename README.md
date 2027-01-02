@@ -194,14 +194,16 @@ in-memory storage where browser storage is unavailable), not persistent `localSt
   to the hosted database (`landing_config`, `order_items.serials`, `tax_enabled`, `rma_requests`,
   `price_alerts`, strict `get_dashboard_metrics` grants were verified live via PostgREST).
 * **Platform rollout migrations (`20261227081000`–`20261227089000`) & new Edge Functions**
-  (`newsletter-send`, `capi-events`): deploy them with a valid Supabase Personal Access Token via
-  `npm run rollout:hosted` (or the GitHub Actions **Deploy hosted backend** workflow after adding
-  `SUPABASE_ACCESS_TOKEN` to repository secrets). The frontend is safe to deploy **before** these
+  (`newsletter-send`, `capi-events`): already applied on the hosted project (additional migrations
+  applied via `npm run rollout:hosted` or the SQL Editor). The frontend is safe to deploy **before**
   migrations run — storefront and admin features gracefully fall back to pre-migration behaviour
-  until the SQL and Edge Functions are live. On hosted accounts, every staff member must have a
-  verified TOTP authenticator factor enrolled (the sign-in screen walks them through QR enrollment
-  on first login and elevates to AAL2 via a 6-digit code challenge); the temporary 24h owner MFA
-  skip is **removed** from both the UI and (via `20261227089000`) the database.
+  until the SQL and Edge Functions are live. On hosted accounts, staff members have a verified TOTP
+  authenticator factor enrolled (the sign-in screen walks them through QR enrollment on first login
+  and elevates to AAL2 via a 6-digit code challenge). The **owner** account additionally has an
+  **owner-only temporary 2FA skip** button on the MFA screen (`20270102090000_restore_owner_mfa_skip.sql`):
+  off by default, server-enforced owner role check, clamped to 1–24 hours, audit-logged in
+  `admin_audit_log`, and shown as a dismissible countdown banner with **End 2FA skip & sign out**.
+  Manager, admin and support accounts never bypass TOTP/AAL2.
 * **Live production site:** https://nefpixel.vercel.app (Vercel project
   `wanis743s-projects/nefpixel`). Git integration (`Wanis743/Nefpixel`, branch `main`) auto-deploys
   production on push. Preview builds refuse to connect to the production Supabase database `.vercelignore` keeps `.env.local`,
@@ -440,7 +442,7 @@ numbers, dates and currency follow the active locale (`en-GB` / `fr-DZ` / `ar-DZ
 | Script / workflow | What it does |
 | --- | --- |
 | `npm run test:unit` (`vitest`) | 41 unit tests in `tests/unit/` covering tier/variant/bundle pricing & timbre parity, fuzzy search, spec facets & power parsing, locale/browse/share URL round-trips and injection rejection, A4/Avoir/thermal document HTML escaping, security/URL validators, Product JSON-LD and backup digests. |
-| `npm run test:db` | 304 PostgreSQL assertions in PGlite: RLS, grants, staff-only signup guard, strict AAL2 (`mfa_skip` RPC/table dropped), variants/bundles stock deduction & idempotent restore, serial lifecycle & RMA linkage, POS shift math, PO partial receiving/landed costs/over-receipt protection, credit notes & timbre, analytics role gates, upload ticket one-time use & MIME/size checks, newsletter consent/retries/log mode, CAPI secret isolation, error redaction, bulk/CSV per-row atomicity, backup export privileges. |
+| `npm run test:db` | 311 PostgreSQL assertions in PGlite: RLS, grants, staff-only signup guard, owner-only MFA skip clamp/role/audit isolation, variants/bundles stock deduction & idempotent restore, serial lifecycle & RMA linkage, POS shift math, PO partial receiving/landed costs/over-receipt protection, credit notes & timbre, analytics role gates, upload ticket one-time use & MIME/size checks, newsletter consent/retries/log mode, CAPI secret isolation, error redaction, bulk/CSV per-row atomicity, backup export privileges. |
 | `npm run test:e2e` (`puppeteer-core`) | 9 end-to-end browser flows (`tests/e2e/run.mjs`) against a fresh isolated local Supabase runtime and a freshly built SPA served over HTTP: home SEO head, `/fr` & `/ar` RTL/hreflang, category/brand SSR-ready landing routes + JSON-LD, typo autocomplete + keyboard navigation, variant checkout deducting real DB variant stock, newsletter double opt-in confirm page, `/track` variant items + Avoir tools, admin login with zero `mfa_skip` calls + POS shift/scan/80 mm receipt/close, and Catalog bulk/edit + Settings Marketing/System + Newsletter tabs. Accepts `--only <regex>` to filter scenarios while debugging; failure screenshots are saved to `.local-data/e2e-screenshots/`. |
 | `.github/workflows/ci.yml` | Runs `typecheck` → `test:unit` → `test:db` → `build` → `test:e2e` on every push to `main` and pull request (Ubuntu runner Chrome via `PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome`). |
 | `npm run backup` (`scripts/backup-db.mjs`) | Exports all `public.*` tables via service-role-only RPCs in true Kahn topological FK order, computes order-independent SHA-256 per-table digests, writes a compressed `.npbackup.jsonl.gz` + `.sha256` sidecar (optional GPG AES-256 with `BACKUP_GPG_PASSPHRASE`), **restores it into a fresh PGlite database running all migrations** and verifies row counts, content digests, reset identity sequences and FK referential integrity. Records success/failure in `private.backup_runs` (shown in Settings → System & backups). Local backups go to gitignored `.local-data/backups/` — **never commit backups (they contain customer PII)**. |
@@ -619,6 +621,6 @@ against `.local-data/storage`; use a hosted Supabase project for production.
 
 ## Security
 
-Staff access requires a verified authenticator-app TOTP factor and an AAL2 session. The sign-in screen enforces TOTP enrollment at AAL1 before any staff profile or data loads, then verifies a 6-digit TOTP code to obtain an AAL2 session. The temporary owner 24-hour MFA skip has been removed (`20261227089000_remove_owner_mfa_skip.sql` drops `set_owner_mfa_skip`, `get_owner_mfa_skip` and `private.owner_mfa_skip`). The `staff-admin` Edge Function rejects browser origins unless they exactly match the comma-separated `STAFF_ADMIN_ALLOWED_ORIGINS` secret. Configure that secret with the production storefront origin (and any explicitly trusted preview origins) before deploying the function; an empty allowlist is intentionally fail-closed.
+Staff access requires a verified authenticator-app TOTP factor and an AAL2 session. The sign-in screen enforces TOTP enrollment at AAL1 before any staff profile or data loads, then verifies a 6-digit TOTP code to obtain an AAL2 session. An owner-only temporary 2FA break-glass skip is available on the MFA login screen (`set_owner_mfa_skip`, restored by `20270102090000_restore_owner_mfa_skip.sql`): off by default, server-verified against `profiles.role = 'owner'`, clamped to 1–24 hours, audit-logged in `admin_audit_log`, and endable early from the admin banner. The `staff-admin` Edge Function rejects browser origins unless they exactly match the comma-separated `STAFF_ADMIN_ALLOWED_ORIGINS` secret. Configure that secret with the production storefront origin (and any explicitly trusted preview origins) before deploying the function; an empty allowlist is intentionally fail-closed.
 
 Hosted Supabase Auth still needs its dashboard password controls enabled separately: set a 14-character minimum, require uppercase, lowercase, digits and symbols, enable leaked-password protection when available, and require current-password/reauthentication for password changes. These settings are not included in SQL migrations. TOTP enrollment itself runs through GoTrue (`mfa.enroll` + `challengeAndVerify`) which is permitted from AAL1 and upgrades the session to AAL2, so applying strict AAL2 migrations does not lock out unenrolled staff — it requires them to complete enrollment on next login.
